@@ -137,7 +137,7 @@ jobs:
       # READ ONLY: the gate reads settled verdicts (runs and artifacts) and writes nothing.
       - name: mint a token for argocd-verify (actions read, contents read), for the gate
         id: verify1
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.SETTLED_DISPATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.SETTLED_DISPATCH_APP_PRIVATE_KEY }}
@@ -173,7 +173,7 @@ jobs:
       - name: mint a release App token (argocd, contents and pull-requests write), for the tidy
         id: pin0
         if: steps.gate.outputs.action == 'tidy'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -241,7 +241,7 @@ jobs:
       - name: mint a release App token (argocd, contents and pull-requests write), for the push or the hold
         id: pin1
         if: steps.gate.outputs.action == 'open'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -265,7 +265,7 @@ jobs:
       - name: mint a token for argocd (statuses write), for the evidence statuses
         id: status
         if: steps.gate.outputs.action == 'open' && steps.generate.outputs.verdict == 'accept'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.SETTLED_DISPATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.SETTLED_DISPATCH_APP_PRIVATE_KEY }}
@@ -286,7 +286,7 @@ jobs:
       - name: mint a token for argocd-verify (actions write, contents read), for the dry run
         id: verify2
         if: steps.push.outputs.done == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.SETTLED_DISPATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.SETTLED_DISPATCH_APP_PRIVATE_KEY }}
@@ -310,7 +310,7 @@ jobs:
       - name: mint a release App token (argocd, contents and pull-requests write), for the PR or the E2 hold
         id: pin2
         if: steps.dryrun.outputs.done == 'true'
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
@@ -366,7 +366,7 @@ jobs:
 
       - name: mint a token for argocd-verify (actions write, contents read)
         id: verify
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.SETTLED_DISPATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.SETTLED_DISPATCH_APP_PRIVATE_KEY }}
@@ -378,7 +378,7 @@ jobs:
       # Statuses write on argocd and nothing else (yaadgaar #422): the status's creator is yadgarhq-settled-dispatch[bot].
       - name: mint a token for argocd (statuses write), for the evidence status
         id: status
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.SETTLED_DISPATCH_APP_CLIENT_ID }}
           private-key: ${{ secrets.SETTLED_DISPATCH_APP_PRIVATE_KEY }}
