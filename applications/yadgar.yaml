@@ -675,6 +675,12 @@ spec:
               - path: quinyx/aws-work
                 displayName: aws-work
                 sourceRepo: quinyx/aws-work
+              - path: quinyx/qwfm
+                displayName: qwfm
+                sourceRepo: quinyx/qwfm
+              - path: quinyx/ses-portal
+                displayName: ses-portal
+                sourceRepo: quinyx/ses-portal
               - path: m-agahi/yadgar
                 displayName: yadgar
                 sourceRepo: m-agahi/yadgar
