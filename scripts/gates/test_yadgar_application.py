@@ -1019,6 +1019,8 @@ LEDGER_MIGRATION_PROJECTS = (
     "quinyx/tf-toolkit",
     "quinyx/terraform-modules",
     "quinyx/aws-work",
+    "quinyx/qwfm",
+    "quinyx/ses-portal",
     "m-agahi/yadgar",
     "m-agahi/ccpm",
     "m-agahi/reachgraph",
