@@ -202,7 +202,7 @@ jobs:
       # THE SAME PIN THE PUBLISHING WORKFLOW USES. `yadgarhq/actions`'s
       # `estate-runner image` workflow signs with this action at this digest;
       # verifying with a different cosign major is a question nobody asked.
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # NO REGISTRY CREDENTIAL, DELIBERATELY, and it matches how the pod pulls.
       # `applications/estate-front-runner.yaml` carries no `imagePullSecrets`
