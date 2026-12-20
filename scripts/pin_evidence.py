@@ -98,8 +98,10 @@ which is what merging the PR makes main.
    the base pin and the head pin with the HEAD `valuesObject` on both helms,
    and its reasons carry the fail-closed rules of the C1 review: the two
    helms' per-object digests must agree at both pins, an env read whose key
-   cannot be resolved is red, a moved `yadgar-*` crate tag is red, and a moved
-   `yadgar-store` tag on a `-db` module is red. E4 admits a seed INSERT only
+   cannot be resolved is red, and an unpinnable or overridden `yadgar-*` crate
+   is red. A moved `yadgar-*` crate tag, a moved `yadgar-store` tag on a `-db`
+   module included, is NOT red: ADR-1780 (Max, 2026-12-20, "always auto, no
+   holds") lists it as information only. E4 admits a seed INSERT only
    by the BASE's `scripts/gates/migration_seed_allowlist.json` (`evidence`
    writes the HEAD^1 copy into its tree, ADR-1099): an entry a PR adds admits
    nothing in that PR.
@@ -146,7 +148,10 @@ which is what merging the PR makes main.
    This keeps argocd#139's route open: that PR crossed task-db migration 7,
    C1's verdict was NEEDS-HUMAN, and Max reviewed it by hand and merged it.
    Under this rule the same PR commits one ack entry naming that reason. A
-   migration, or a moved `yadgar-store`, stays mergeable by hand.
+   migration stays mergeable by hand. A shared-crate move (`yadgar-store`
+   included) needs no ack since ADR-1780: it is no NEEDS-HUMAN reason. An ack
+   entry that still names such a move is harmless: an ACCEPT verdict reads no
+   entry, and an entry may name more reasons than the verdict has.
 5. E2: the commit status `pin / kind-dryrun` on the PR head sha (never the
    merge commit, which carries no status). It counts only when EVERY status
    of that context on the sha is `success`, created by `yadgarhq-settled-dispatch[bot]`,

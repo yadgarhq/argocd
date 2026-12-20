@@ -15,8 +15,9 @@ The plan's red cases for C3 (`plans/auto-deploy-parent-chart.md`, "C3"):
 And the rules C3 carries:
 
 - E1, E3 and E4 come from `pin_bump.check`, not a copy of it: an env entry
-  added to a render, a moved `yadgar-*` crate tag, a moved `yadgar-store` tag
-  and an env read whose key cannot be resolved each fail an automatic pin PR;
+  added to a render and an env read whose key cannot be resolved each fail an
+  automatic pin PR; a moved `yadgar-*` crate tag and a moved `yadgar-store`
+  tag pass it (ADR-1780), but not beside a new env read or a platform reason;
 - the job installs exactly helm v3.18.4 and v4.3.0, each pinned by sha256,
   and refuses a tarball whose checksum differs;
 - a NEEDS-HUMAN verdict fails an automatic PR (`auto/pin-<version>`)
@@ -961,11 +962,11 @@ def test_install_refuses_a_tarball_whose_checksum_differs(tmp_path: Path) -> Non
 GATEWAY_DIGEST = {"0.12.10": "sha256:" + "1" * 64, "0.12.11": "sha256:" + "2" * 64}
 
 
-def chart(gateway: str, task_db: str = "0.9.8") -> str:
+def chart(gateway: str, task_db: str = "0.9.8", platform: str = "0.2.7") -> str:
     dependencies = [
         {"name": "gateway", "version": gateway},
         {"name": "task-db", "version": task_db},
-        {"name": "platform", "version": "0.2.7"},
+        {"name": "platform", "version": platform},
     ]
     return yaml.safe_dump({"apiVersion": "v2", "name": "yadgar", "dependencies": dependencies})
 
@@ -1018,11 +1019,17 @@ def gateway_render(gateway: str, env: tuple = ("LISTEN", "DB_HOST")) -> list:
 
 
 def through_check(
-    monkeypatch, sources: dict, head_env: tuple = ("LISTEN", "DB_HOST"), task_db: str = "0.9.8", repo: Path | None = None, base_of=None
+    monkeypatch,
+    sources: dict,
+    head_env: tuple = ("LISTEN", "DB_HOST"),
+    task_db: str = "0.9.8",
+    repo: Path | None = None,
+    base_of=None,
+    platform: str = "0.2.7",
 ) -> dict:
     """`pe.evidence` (the default `evidence_of`) over pin_bump.check, renders and network stubbed. The base has no
     seed allowlist unless `base_of` (the base reader `evidence` takes, by path) says otherwise."""
-    charts = {PIN: chart("0.12.10"), TARGET: chart("0.12.11", task_db)}
+    charts = {PIN: chart("0.12.10"), TARGET: chart("0.12.11", task_db, platform)}
 
     def render(application_text, version, binary):
         # pin_bump.check reads the pin from the tree, and `evidence` wrote the HEAD values at the BASE pin.
@@ -1054,12 +1061,41 @@ def test_an_env_entry_added_to_the_render_fails_an_automatic_pr(monkeypatch) -> 
     assert any("env" in f and "apps/Deployment//gateway" in f for f in outcome.failures), outcome.failures
 
 
-def test_a_moved_yadgar_crate_tag_fails_closed(monkeypatch) -> None:
+def test_a_moved_yadgar_crate_tag_passes_an_automatic_head(monkeypatch) -> None:
+    """ADR-1780 (Max, 2026-12-20, "always auto, no holds"): a shared-crate move is never NEEDS-HUMAN, so a pin whose
+    only change beside the images is a crate move is ACCEPT and passes an automatic head."""
     sources = gateway_sources(with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.18"))
     found = through_check(monkeypatch, sources)
+    assert found["accept"] and found["reasons"] == [], found["reasons"]
+    assert any("yadgar-lifecycle" in m for m in found["boot_audit"]["gateway"]["moves"]), found["boot_audit"]
+    outcome, _ = judge("event-auto.json", moved(), evidence=found, statuses=[green_status()])
+    assert outcome.passed, outcome.failures
+
+
+def test_a_crate_move_beside_a_new_env_read_still_fails(monkeypatch) -> None:
+    """ADR-1780 lifts the crate move only: E3's other reasons still make the verdict NEEDS-HUMAN."""
+    new = with_cargo(tree("e3-old"), "v0.2.18")
+    new["src/boot.rs"] = new["src/boot.rs"].replace(
+        "    Ok(())\n}", '    let _n = std::env::var("BRAND_NEW_KEY").ok();\n    Ok(())\n}', 1
+    )
+    found = through_check(monkeypatch, gateway_sources(with_cargo(tree("e3-old"), "v0.2.17"), new))
+    assert not found["accept"] and any("BRAND_NEW_KEY" in r for r in found["reasons"]), found["reasons"]
+    assert not any("shared crate" in r or "Cargo.lock" in r for r in found["reasons"]), found["reasons"]
     outcome, _ = judge("event-auto.json", moved(), evidence=found, statuses=[green_status()])
     assert not outcome.passed
-    assert any("yadgar-lifecycle" in f for f in outcome.failures), outcome.failures
+
+
+def test_a_crate_move_beside_a_platform_reason_still_fails(monkeypatch) -> None:
+    """ADR-1780 leaves the platform move's own NEEDS-HUMAN reasons alone."""
+
+    def platform_evidence(repo, old, new, helms, net, others):
+        return {"from": old, "to": new, "objects": {}, "changed": [], "reasons": ["keda: field x changed; outside the platform-move set"]}
+
+    monkeypatch.setattr(pb, "platform_evidence", platform_evidence)
+    sources = gateway_sources(with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.18"))
+    found = through_check(monkeypatch, sources, platform="0.2.8")
+    assert not found["accept"], found
+    assert found["reasons"] == ["keda: field x changed; outside the platform-move set"], found["reasons"]
 
 
 def test_an_unresolved_env_read_site_fails_closed(monkeypatch) -> None:
@@ -1073,15 +1109,19 @@ def test_an_unresolved_env_read_site_fails_closed(monkeypatch) -> None:
     assert any("cannot resolve" in f for f in outcome.failures), outcome.failures
 
 
-def test_a_moved_yadgar_store_tag_is_red(monkeypatch) -> None:
-    sources = gateway_sources(with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.17"))
+def test_a_moved_yadgar_store_tag_passes_an_automatic_head(monkeypatch) -> None:
+    """ADR-1780 amends ADR-1092: a moved store tag (its migrate.rs owns the ledger DDL) is no NEEDS-HUMAN reason.
+    The pin whose only changes are crate moves, store included, is ACCEPT, E4 green, and passes an automatic head."""
+    sources = gateway_sources(with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.18"))
     sources[("task-db", "0.9.8")] = with_cargo(tree("e4-old"), "v0.2.20", "v0.4.0")
-    sources[("task-db", "0.9.9")] = with_cargo(tree("e4-old"), "v0.2.20", "v0.4.1")
+    sources[("task-db", "0.9.9")] = with_cargo(tree("e4-old"), "v0.2.21", "v0.4.1")
     found = through_check(monkeypatch, sources, task_db="0.9.9")
-    assert found["migrations"]["task-db"]["status"] == "red"
+    assert found["accept"] and found["reasons"] == [], found["reasons"]
+    task_db = found["migrations"]["task-db"]
+    assert task_db["status"] == "green" and any("yadgar-store" in m for m in task_db["moves"]), task_db
+    assert found["boot_audit"]["task-db"]["status"] == "skipped", found["boot_audit"]
     outcome, _ = judge("event-auto.json", moved(), evidence=found, statuses=[green_status()])
-    assert not outcome.passed
-    assert any("yadgar-store" in f for f in outcome.failures), outcome.failures
+    assert outcome.passed, outcome.failures
 
 
 def test_an_admitted_migration_passes_an_automatic_head(monkeypatch) -> None:

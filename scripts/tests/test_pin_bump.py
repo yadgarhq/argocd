@@ -22,8 +22,10 @@ One constructed case per arm:
   is green; braces inside string, char and comment text do not cut a
   `#[cfg(test)] mod` wrong; a local closure wrapping a lookup (seeder's
   `required`) and a path-qualified const are followed; a new call site whose
-  key cannot be resolved (`format!`) and a moved `yadgar-*` crate pin are
-  NEEDS-HUMAN; a DaemonSet, an initContainer and a swap inside the registry are
+  key cannot be resolved (`format!`) is NEEDS-HUMAN, and a moved, added or
+  removed `yadgar-*` crate pin is NOT (ADR-1780: listed by `crate_moves` as
+  information only, also beside an unpinnable spec or a new env read, which
+  stay NEEDS-HUMAN); a DaemonSet, an initContainer and a swap inside the registry are
   NEEDS-HUMAN; a platform move is left to the operator evidence (car C10,
   `test_pin_platform.py`);
 - E1 rollout tuning (Max ruled 2026-11-07, argocd#215): `spec.minReadySeconds`
@@ -38,8 +40,9 @@ One constructed case per arm:
   point, every unknown reader shape (use-as, bare use, module alias, dotenvy,
   vars scan, generic and boxed `Fn(&str)`, clap `env =`), a new key through a fn
   or macro wrapper, a duplicate unresolved site in a new fn, an unpinnable or
-  overridden shared crate, a moved Cargo.lock commit, a missing Cargo.lock: each
-  NEEDS-HUMAN; a key rendered on one container of two is not rendered;
+  overridden shared crate, a missing Cargo.lock: each NEEDS-HUMAN; a moved
+  Cargo.lock commit is information only (ADR-1780); a key rendered on one
+  container of two is not rendered;
 - E3 closure scope (pin 0.27.7, gateway v0.12.17): a local closure reader
   (`let get = |suffix| lookup(…)`) is a reader only in the block that binds
   it, so axum's `get(handler)` / `post(handler)` / `.route(.., get(x))` in
@@ -49,9 +52,10 @@ One constructed case per arm:
   block, a real `std::env::var` / `env::var` read beside it, and a new key
   through a closure value that escapes (passed to a fn, returned) stay
   NEEDS-HUMAN;
-- E4: a moved `yadgar-store` pin on a -db module (beside an admitted
-  migration too), a schema change outside the blocks and an `include_str!` are
-  NEEDS-HUMAN;
+- E4: a schema change outside the blocks and an `include_str!` are
+  NEEDS-HUMAN; a moved `yadgar-store` pin on a -db module (beside an admitted
+  migration too) is green and listed in `moves` (ADR-1780, store DDL
+  included);
 - E4 (car C10 part 3, ADR-1099; the classes are `test_migration_classifier.py`):
   an added migration the classifier admits is green and recorded with its
   sha256 and as forward-only; one it does not admit (an UPDATE, a non-literal
@@ -674,10 +678,23 @@ def with_cargo(
     return {**source, "Cargo.toml": "\n".join(lines) + "\n" + extra, "Cargo.lock": "\n".join(lock)}
 
 
-def test_a_moved_yadgar_lifecycle_tag_is_needs_human() -> None:
+def test_a_moved_yadgar_lifecycle_tag_is_not_needs_human() -> None:
+    """ADR-1780 (Max, 2026-12-20): a shared-crate move is never a NEEDS-HUMAN reason. E3 stays green; the move and
+    its Cargo.lock lines are listed by `crate_moves` as information only."""
     old, new = with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.18")
-    reasons = pb.boot_audit("gateway", old, new, RENDERED)
-    assert any("yadgar-lifecycle" in r and "v0.2.17" in r and "v0.2.18" in r for r in reasons), reasons
+    assert pb.boot_audit("gateway", old, new, RENDERED) == []
+    moves = pb.crate_moves("gateway", old, new)
+    assert any("shared crate yadgar-lifecycle moved" in m and "v0.2.17" in m and "v0.2.18" in m for m in moves), moves
+    assert any("Cargo.lock now locks yadgar-lifecycle" in m for m in moves), moves
+    assert any("Cargo.lock no longer locks yadgar-lifecycle" in m for m in moves), moves
+
+
+def test_an_added_or_removed_shared_crate_is_not_needs_human() -> None:
+    """ADR-1780: a yadgar-* crate that appears or disappears at an immutable tag is a move too."""
+    old, new = with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.17", "v0.4.0")
+    assert pb.boot_audit("gateway", old, new, RENDERED) == []
+    assert pb.boot_audit("gateway", new, old, RENDERED) == []
+    assert any("yadgar-store moved absent -> v0.4.0" in m for m in pb.crate_moves("gateway", old, new))
 
 
 def test_an_unmoved_shared_crate_is_green() -> None:
@@ -931,12 +948,32 @@ def test_a_cargo_override_or_layout_change_is_needs_human(extra: str) -> None:
     assert pb.boot_audit("gateway", old, new, RENDERED), "an override or layout change passed green"
 
 
-def test_a_moved_shared_crate_commit_in_cargo_lock_is_needs_human() -> None:
-    """The Cargo.toml tag is unchanged, but the lock resolved another commit (a moved tag, or a transitive move)."""
+def test_a_moved_shared_crate_commit_in_cargo_lock_is_not_needs_human() -> None:
+    """The Cargo.toml tag is unchanged, but the lock resolved another commit (a moved tag, or a transitive move).
+    ADR-1780: the Cargo.lock lines of a shared crate are information, not a NEEDS-HUMAN reason."""
     old = with_cargo(tree("e3-old"), "v0.2.17", commit="a" * 40)
     new = with_cargo(tree("e3-old"), "v0.2.17", commit="b" * 40)
+    assert pb.boot_audit("gateway", old, new, RENDERED) == []
+    moves = pb.crate_moves("gateway", old, new)
+    assert any("Cargo.lock" in m and "yadgar-lifecycle" in m for m in moves), moves
+
+
+def test_a_crate_move_beside_an_unpinnable_spec_stays_needs_human() -> None:
+    """ADR-1780 lifts the move, not the pinning rule: a branch pin is still red, the move beside it is not."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = with_cargo(tree("e3-old"), "v0.2.18")
+    new["Cargo.toml"] = new["Cargo.toml"].replace('tag = "v0.2.18"', 'branch = "main"')
     reasons = pb.boot_audit("gateway", old, new, RENDERED)
-    assert any("Cargo.lock" in r and "yadgar-lifecycle" in r for r in reasons), reasons
+    assert reasons and all("no immutable git tag or rev pin" in r for r in reasons), reasons
+
+
+def test_a_crate_move_beside_a_new_env_read_stays_needs_human() -> None:
+    """ADR-1780 changes no E3 rule but the crate move: a new env read beside a crate move is still red."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = with_cargo(with_boot_line("e3-old", 'let _n = std::env::var("BRAND_NEW_KEY");'), "v0.2.18")
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("BRAND_NEW_KEY" in r for r in reasons), reasons
+    assert not any("shared crate" in r or "Cargo.lock" in r for r in reasons), reasons
 
 
 def test_a_missing_cargo_lock_is_needs_human() -> None:
@@ -1393,25 +1430,29 @@ def test_a_mod_line_without_a_new_child_file_is_red() -> None:
     assert "iam-db: schema source src/schema.rs changed outside the added migration(s)" in reasons, reasons
 
 
-def test_a_moved_yadgar_store_tag_stays_red_after_c10() -> None:
-    """ADR-1092 / ADR-1099: even beside an admitted migration, a moved store tag is NEEDS-HUMAN, its reason unchanged
-    byte for byte (acknowledgements match reason strings)."""
+def test_a_moved_yadgar_store_tag_is_green_beside_an_admitted_migration() -> None:
+    """ADR-1780 amends ADR-1092: a moved store tag (its migrate.rs owns the ledger DDL) is no longer NEEDS-HUMAN.
+    E4 stays green with the admitted migration, and records the store move as information."""
     old, new = with_cargo(tree("e4-old"), "v0.2.20", "v0.4.0"), with_cargo(tree("e4-new"), "v0.2.20", "v0.4.1")
     found = pb.migration_evidence("iam-db", old, new)
-    store = [r for r in found["reasons"] if "yadgar-store" in r]
-    assert store == [
-        f"{r}; store's migrate.rs owns the ledger DDL; it stays NEEDS-HUMAN after car C10 (plan E4)"
-        for r in pb.crate_moves("iam-db", old, new, only="yadgar-store")
-    ] and store, found["reasons"]
-    assert found["status"] == "red" and [m["version"] for m in found["admitted"]] == [7]
+    assert found["status"] == "green" and found["reasons"] == [], found["reasons"]
+    assert [m["version"] for m in found["admitted"]] == [7]
+    assert found["moves"] and all("yadgar-store" in m and "ADR-1780" in m for m in found["moves"]), found["moves"]
 
 
-def test_a_moved_yadgar_store_tag_on_a_db_module_is_needs_human() -> None:
-    """yadgar-store's migrate.rs owns the ledger DDL, so its move is a schema change for the -db module."""
+def test_a_moved_yadgar_store_tag_on_a_db_module_is_not_needs_human() -> None:
+    """ADR-1780: Max chose "always auto, no holds", store DDL included."""
     old, new = with_cargo(tree("e4-old"), "v0.2.20", "v0.4.0"), with_cargo(tree("e4-old"), "v0.2.20", "v0.4.1")
-    reasons = pb.migration_audit("iam-db", old, new)
-    assert any("yadgar-store" in r and "v0.4.0" in r and "v0.4.1" in r for r in reasons), reasons
+    assert pb.migration_audit("iam-db", old, new) == []
+    assert pb.boot_audit("iam-db", old, new, set()) == []
+    found = pb.migration_evidence("iam-db", old, new)
+    assert any("v0.4.0" in m and "v0.4.1" in m for m in found["moves"]), found
 
+
+def test_an_unmoved_store_leaves_no_moves_key() -> None:
+    """The record keeps its old shape when nothing moved (the replay gate compares whole dicts)."""
+    old = with_cargo(tree("e4-old"), "v0.2.20", "v0.4.0")
+    assert "moves" not in pb.migration_evidence("iam-db", old, copy.deepcopy(old))
 
 
 def test_a_schema_change_outside_the_migration_blocks_is_needs_human() -> None:
@@ -1510,6 +1551,23 @@ def test_the_body_names_forward_only_for_a_crossed_migration() -> None:
     plain = pb.pr_body(evidence()).split("## Risk\n", 1)[1]
     assert "crosses no migration" in plain and "DatabaseAhead" not in plain and "interim block" not in plain, plain
     assert "2. Revert this PR's commit by PR." in plain, plain
+
+
+def test_the_body_lists_crate_moves_as_information() -> None:
+    """ADR-1780: an ACCEPT body still names each shared-crate move, marked as no hold, and a store move makes the
+    rollback say a revert may not be clean."""
+    moved = evidence()
+    moved["boot_audit"] = {"gateway": {"status": "green", "reasons": [], "moves": ["gateway: shared crate yadgar-lifecycle moved a -> b"]}}
+    moved["migrations"] = {
+        "iam-db": {"status": "green", "reasons": [], "admitted": [], "forward_only": [], "moves": ["iam-db: shared crate yadgar-store moved c -> d; x"]}
+    }
+    body = pb.pr_body(moved)
+    verification = body.split("## Verification\n", 1)[1].split("\n## ", 1)[0]
+    assert "gateway: shared crate yadgar-lifecycle moved a -> b" in verification, verification
+    assert "iam-db: shared crate yadgar-store moved c -> d" in verification, verification
+    assert "ADR-1780" in verification and "NEEDS-HUMAN." not in body, body
+    risk = body.split("## Risk\n", 1)[1]
+    assert "crosses no migration" not in risk and "yadgar-store" in risk, risk
 
 
 def test_a_needs_human_body_names_every_reason() -> None:
