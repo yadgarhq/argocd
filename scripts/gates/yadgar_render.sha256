@@ -1,6 +1,6 @@
 # K3: sha256 of each object `applications/yadgar.yaml` renders, as canonical JSON.
 # Regenerate: python3 scripts/gates/test_yadgar_application.py --write
-targetRevision  0.51.261
+targetRevision  0.51.268
 2355fad035bd3696b4fc741ed21eba814d3f4941a75fa16fb16cc73d4a4f0696  /ConfigMap//audit
 d19a8a2ae018718b5fd1626dade2ec71e47cd2516e203491e319a02e4dab0968  /ConfigMap//gateway-knobs
 3bc87a7ee4114efe5738999dc9e11c69c3c9f79d99aa4587a4cbe78f34eb7a86  /ConfigMap//nats-config
@@ -27,13 +27,13 @@ a09d6e21f3be46bc1e95a3f81493a41a51535ecba1cea48c44bb1516e64f541a  /ServiceAccoun
 b461e2773973968a929a5f7468fe29497a7cb24ccb30ebe69684c4b21b906aac  /ServiceAccount//seeder
 c0e197e038ddb56ee493c89d54a9f31a7a28989db10e6b62499af0d35298bc60  /ServiceAccount//task
 edb82b5473dc6e2170e034831628de8b51bc03c3dbc474c487c285b8e25ee7bb  /ServiceAccount//task-db
-ed90e1d04875085170f33ddbe87dec7565404d0babed5c44691c8ff5eb8efafa  apps/Deployment//gateway
-c0a786578be152e78628e949c86a383e0c6f2466752ba5731bbc017105211a0b  apps/Deployment//iam
-21f48c8370d9fd932f5c3915fba3fa4cc3866a865df3d7446cd03ddd11d70b38  apps/Deployment//iam-db
+efdd82bfbc7eff92fff98205fa3b7e0ebd92bd09578656d76f3b41af1ad09e23  apps/Deployment//gateway
+272d375c5d1df09193aa82fb623d05c4a8aa2e95e900a83efd011adc4a021341  apps/Deployment//iam
+cb793328b3980215b5d9e6af7684e00ad575057a311c44215239718bc78e83b1  apps/Deployment//iam-db
 86cbab497e06c4d3d7e8bf9b1266119cf4be0eabfcbd4615822748e693ea1acf  apps/Deployment//project
-6eebe59215c45039c65504b0713fc2d6ada75a133773d146c2dc650788358ab8  apps/Deployment//project-db
-d59dfec74225a3ab2c8d6df70f3a5d254ae7264c23ac1885a3e8017c4ec08b46  apps/Deployment//task
-27430cc7969736f419db8a700dd06e4ff20470d5cfdb4baf4ad7b9bb91fa5644  apps/Deployment//task-db
+0fdf2abb34b0940e1f02af2b78e815d757cdf5aa7203b82b02fe0ef61fe5e2e9  apps/Deployment//project-db
+a2ce1cce1b28a391b64043d0784ce3f963e198b593e275cb25135ae93cbc752d  apps/Deployment//task
+23efddfa6cab6cb8bd6b998ab263b71f3251718e9f2674a64d3d21bd2b042b7b  apps/Deployment//task-db
 9ce974ab2ec1355f6db1207010f3ca0ce9e865452a7326abac5b05abf5aae5ab  apps/Deployment//valkey
 20a810fbe51e04ffa5f1ee0e4845feb82ec24ca289671e31c7bf86ccdb78d8f0  apps/StatefulSet//nats
 aac3d30b38147f49357856fbda3ec9d299a019c556fad5c73d37a64c48c3c206  batch/Job//admin-bootstrap-token
