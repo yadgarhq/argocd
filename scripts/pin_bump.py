@@ -66,9 +66,11 @@ with a reason per failure:
   closed, counted at both tags: no new env-read call site whose key cannot be
   resolved, no new call into an env entry point (`*from_env*`,
   `*from_lookup*`, a call handed a reader), no growth of the env token
-  tripwire, and no moved, unpinnable or overridden `yadgar-*` crate in
-  Cargo.toml or Cargo.lock; each container running the module is audited on
-  its own env;
+  tripwire, and no unpinnable or overridden `yadgar-*` crate in Cargo.toml or
+  Cargo.lock; each container running the module is audited on its own env. A
+  MOVED `yadgar-*` crate (Cargo.toml version and its Cargo.lock lines) is no
+  reason: ADR-1780 (Max, 2026-12-20, "always auto, no holds") makes it
+  information, listed as `moves`;
 - E4, the migration diff, finds in each moved `-db` module (`src/schema.rs`
   and `src/schema/**`): every added migration admitted by
   `scripts/migration_classifier.py` (ADR-1099: one statement, a literal `sql:`,
@@ -81,15 +83,17 @@ with a reason per failure:
   `sql:`, which the store checksums, else by the block's text); no change
   to those files beyond each added migration fn (with its comment lines) and
   its list entry, or a new child file of `use` lines, comments and migration
-  fns with its `mod` line (the residual diff); no `include_str!` in them; and
-  no moved `yadgar-store` pin (its migrate.rs owns the ledger DDL, ADR-1092).
+  fns with its `mod` line (the residual diff); and no `include_str!` in them.
+  A moved `yadgar-store` pin (its migrate.rs owns the ledger DDL, ADR-1092) is
+  no reason since ADR-1780, store DDL included; E4 lists it as `moves`.
   Each admitted migration is recorded with the sha256 of its SQL, the store
   ledger's checksum, and every added version as `forward_only`: such a pin
   cannot be reverted cleanly (DatabaseAhead), and the body's rollback says so.
 
 Car C10 part 3 lifted the ADR-0948 R5 interim block on every added migration.
-The `yadgar-store` and shared-crate blocks are not interim: C10 keeps them
-(plan E3, E4).
+C10 kept the `yadgar-store` and shared-crate blocks (plan E3, E4); ADR-1780
+(2026-12-20) lifted them for a move. They held every automatic pin from
+2026-11-25 (argocd#271). An unpinnable or overridden crate stays a reason.
 
 A tag that moved after it was published gives a false red (its digest no
 longer matches), never a false green.
@@ -1369,8 +1373,9 @@ def production_sources(source: dict[str, str]) -> dict[str, str]:
 #   - the token tripwire (`TRIPWIRE` below): `std::env`, `use std::env`,
 #     `env::vars`, `dotenv`, `envy`, `Fn(&str)`, an attribute `env =` (clap):
 #     any growth per token;
-#   - Cargo.toml and Cargo.lock (`crate_findings`): a moved, unpinnable or
-#     overridden `yadgar-*` crate, and any `yadgar-*` change in the lock.
+#   - Cargo.toml and Cargo.lock (`crate_problems`): an unpinnable or
+#     overridden `yadgar-*` crate. A moved one and its lock lines are listed
+#     as information only (`crate_moves`, ADR-1780).
 CONST_STR = re.compile(r'\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*&(?:\'static\s+)?str\s*=\s*"([^"\\]*)"\s*;')
 LOOKUP_PARAMETER = re.compile(
     r"\b([a-z_][a-z0-9_]*)\s*:\s*&?\s*(?:impl|dyn)\s+Fn\s*\(\s*&str\s*\)\s*->\s*Option\s*<\s*String\s*>"
@@ -1769,46 +1774,70 @@ def locked_crates(source: dict[str, str]) -> set[tuple[str, str, str]] | None:
     }
 
 
-def crate_findings(module: str, old_source: dict, new_source: dict) -> list[tuple[str | None, str]]:
-    """`(crate or None, reason)` for every shared-crate pin that moved, cannot be pinned, or is overridden."""
+# ADR-1780 lifts a move of a yadgarhq git crate only; another repository or a registry stays a reason.
+SHARED_CRATE_GIT = "https://github.com/yadgarhq/"
+
+
+def crate_findings(module: str, old_source: dict, new_source: dict) -> list[tuple[str | None, str, bool]]:
+    """`(crate or None, line, is_move)` for every shared-crate pin that moved, cannot be pinned, or is overridden.
+
+    `is_move` marks a version move of a yadgarhq git crate (`shared crate X moved A -> B`, `absent` on either side
+    included, the same `git` at both sides, under `SHARED_CRATE_GIT`) and each Cargo.lock line whose source is a
+    yadgarhq git repository (`now locks` / `no longer locks`). A swap to another repository, or a lock line from a
+    registry, is no version move and stays a reason. ADR-1780 (Max, 2026-12-20, "always auto, no
+    holds"): a move is information, never a NEEDS-HUMAN reason, `yadgar-store` included. Every other finding (an
+    unpinnable spec, an override table, a target outside src/, a missing Cargo.toml or Cargo.lock) stays a reason.
+    """
     old, new = shared_crates(old_source), shared_crates(new_source)
     if old is None and new is None:
         return []
     if old is None or new is None:
-        return [(None, f"{module}: Cargo.toml present at only one of the two tags, so shared crates cannot be compared")]
-    findings: list[tuple[str | None, str]] = []
+        return [(None, f"{module}: Cargo.toml present at only one of the two tags, so shared crates cannot be compared", False)]
+    findings: list[tuple[str | None, str, bool]] = []
     for name in sorted(old.keys() | new.keys()):
         if old.get(name) != new.get(name):
             moved = f"{pin_of(old[name]) if name in old else 'absent'} -> {pin_of(new[name]) if name in new else 'absent'}"
-            findings.append((name, f"{module}: shared crate {name} moved {moved}"))
+            gits = {str(side[name].get("git") or "") for side in (old, new) if name in side}
+            is_move = len(gits) == 1 and next(iter(gits)).startswith(SHARED_CRATE_GIT)
+            findings.append((name, f"{module}: shared crate {name} moved {moved}", is_move))
         spec = new.get(name)
         if spec is not None and (
             spec.get("workspace") or spec.get("branch") or spec.get("path") or not spec.get("git")
             or not (spec.get("tag") or spec.get("rev"))
         ):
-            findings.append((name, f"{module}: shared crate {name} has no immutable git tag or rev pin ({spec})"))
+            findings.append((name, f"{module}: shared crate {name} has no immutable git tag or rev pin ({spec})", False))
     manifest = manifest_of(new_source) or {}
     for table in ("patch", "replace", "workspace"):
         if manifest.get(table):
-            findings.append((None, f"{module}: Cargo.toml carries [{table}], which can redirect a shared crate"))
+            findings.append((None, f"{module}: Cargo.toml carries [{table}], which can redirect a shared crate", False))
     for kind in ("lib", "bin", "example"):
         targets = manifest.get(kind) or []
         for target in targets if isinstance(targets, list) else [targets]:
             if str(target.get("path", "src/")).split("/")[0] != "src":
-                findings.append((None, f"{module}: Cargo.toml [{kind}] path {target.get('path')} is outside src/"))
+                findings.append((None, f"{module}: Cargo.toml [{kind}] path {target.get('path')} is outside src/", False))
     old_lock, new_lock = locked_crates(old_source), locked_crates(new_source)
     if old_lock is None or new_lock is None:
-        findings.append((None, f"{module}: Cargo.lock missing at one of the two tags, so locked shared crates cannot be compared"))
+        findings.append((None, f"{module}: Cargo.lock missing at one of the two tags, so locked shared crates cannot be compared", False))
     else:
         for entry in sorted(old_lock ^ new_lock):
             side = "now locks" if entry in new_lock else "no longer locks"
-            findings.append((entry[0], f"{module}: Cargo.lock {side} {entry[0]} {entry[1]} from {entry[2]}"))
+            is_move = entry[2].startswith("git+" + SHARED_CRATE_GIT)
+            findings.append((entry[0], f"{module}: Cargo.lock {side} {entry[0]} {entry[1]} from {entry[2]}", is_move))
     return findings
 
 
+def crate_problems(module: str, old_source: dict, new_source: dict) -> list[str]:
+    """The NEEDS-HUMAN reasons of `crate_findings`: every finding that is not a move (ADR-1780)."""
+    return [line for _, line, is_move in crate_findings(module, old_source, new_source) if not is_move]
+
+
 def crate_moves(module: str, old_source: dict, new_source: dict, only: str | None = None) -> list[str]:
-    """The reasons of `crate_findings` (`only`: those naming that crate alone)."""
-    return [reason for name, reason in crate_findings(module, old_source, new_source) if only is None or name == only]
+    """The moves of `crate_findings`, information only (ADR-1780); `only`: those naming that crate alone."""
+    return [
+        line
+        for name, line, is_move in crate_findings(module, old_source, new_source)
+        if is_move and (only is None or name == only)
+    ]
 
 
 def optional(name: str) -> bool:
@@ -1816,7 +1845,9 @@ def optional(name: str) -> bool:
 
 
 def boot_audit(module: str, old_source: dict, new_source: dict, rendered: set[str] | None) -> list[str]:
-    """E3 for one moved module: new env names the render does not set, new unreadable sites, moved shared crates."""
+    """E3 for one moved module: new env names the render does not set, new unreadable sites, shared-crate problems.
+
+    A shared-crate move is not a reason here (ADR-1780); `audits` lists it apart, as information."""
     if rendered is None:
         return [f"{module}: a container takes `envFrom`, so the keys it sets cannot be read from the render"]
     if not production_sources(new_source):
@@ -1848,7 +1879,7 @@ def boot_audit(module: str, old_source: dict, new_source: dict, rendered: set[st
         f"{module}: env tripwire `{token}` grew by {count}; a reader shape E3 does not model may have been added"
         for token, count in sorted(grown_tokens.items())
     ]
-    return reasons + crate_moves(module, old_source, new_source)
+    return reasons + crate_problems(module, old_source, new_source)
 
 
 def rendered_env(documents: list, module: str) -> set[str] | None | bool:
@@ -2169,10 +2200,12 @@ def residual_reasons(module: str, old_source: dict, new_source: dict, added: lis
 
 
 def migration_evidence(module: str, old_source: dict, new_source: dict, seeds: SeedAllowlist = NO_SEEDS) -> dict:
-    """E4 for one moved -db module: `{status, reasons, admitted, forward_only}` (ADR-1099).
+    """E4 for one moved -db module: `{status, reasons, admitted, forward_only}` (ADR-1099), plus `moves` when
+    `yadgar-store` moved.
 
     `reasons` names each added migration the classifier does not admit, a removed or changed migration, a schema
-    file changed outside the added migrations, an `include_str!`, and a moved `yadgar-store`. `admitted` records each
+    file changed outside the added migrations and an `include_str!`. A moved `yadgar-store` (its migrate.rs owns the
+    ledger DDL) is no reason since ADR-1780; `moves` lists it as information. `admitted` records each
     admitted migration's version, name, sha256 of its SQL (the store ledger's checksum) and class, and for class D
     the `seed` allowlist entry (module, table, adr) that admitted it; `seeds` is the base's allowlist; `forward_only` is
     every added version, admitted or not: a pin that crosses one cannot be reverted cleanly (DatabaseAhead).
@@ -2235,11 +2268,13 @@ def migration_evidence(module: str, old_source: dict, new_source: dict, seeds: S
         if re.search(r"\binclude_(?:str|bytes)!", code_mask(text))
     ]
     # yadgar-store's migrate.rs owns the migration ledger's own DDL, so its move is a schema change too (ADR-1092).
-    reasons += [
-        f"{r}; store's migrate.rs owns the ledger DDL; it stays NEEDS-HUMAN after car C10 (plan E4)"
-        for r in crate_moves(module, old_source, new_source, only="yadgar-store")
+    # ADR-1780 (Max, 2026-12-20, "always auto, no holds", store DDL included): information, not a NEEDS-HUMAN reason.
+    moves = [
+        f"{m}; store's migrate.rs owns the ledger DDL; automatic under ADR-1780"
+        for m in crate_moves(module, old_source, new_source, only="yadgar-store")
     ]
-    return {"status": "red" if reasons else "green", "reasons": reasons, "admitted": admitted, "forward_only": added}
+    found = {"status": "red" if reasons else "green", "reasons": reasons, "admitted": admitted, "forward_only": added}
+    return {**found, "moves": moves} if moves else found
 
 
 def migration_audit(module: str, old_source: dict, new_source: dict) -> list[str]:
@@ -2362,12 +2397,15 @@ def audits(head: list, old_modules: dict, new_modules: dict, net: Net, seeds: Se
         old, new = net.source(module, old_modules[module]), net.source(module, new_modules[module])
         env = rendered_env(head, module)
         if env is False:
-            reasons = crate_moves(module, old, new)
+            reasons = crate_problems(module, old, new)
             note = "no rendered container runs this module; shared crates compared only"
             boot[module] = {"status": "red" if reasons else "skipped", "reasons": reasons, "note": note}
         else:
             reasons = boot_audit(module, old, new, env)
             boot[module] = {"status": "red" if reasons else "green", "reasons": reasons}
+        # ADR-1780: a shared-crate move is listed, never a reason; the key is absent when nothing moved.
+        if moves := crate_moves(module, old, new):
+            boot[module]["moves"] = moves
         if module.endswith("-db"):
             migrations[module] = migration_evidence(module, old, new, seeds)
     return boot, migrations
@@ -2515,6 +2553,9 @@ def audit_lines(title: str, results: dict, none: str) -> list[str]:
     for module, result in sorted(results.items()):
         detail = "; ".join(result["reasons"]) or result.get("note", "")
         lines.append(f"  - {module}: {result['status']}" + (f" ({detail})" if detail else ""))
+        if result.get("moves"):
+            lines.append(f"  - {module}: shared-crate moves, information only (ADR-1780, no hold):")
+            lines += [f"    - {move}" for move in result["moves"]]
     return lines
 
 
@@ -2606,6 +2647,7 @@ def pr_body(evidence: dict) -> str:
         verification += [f"- {reason}" for reason in evidence["reasons"]]
     rolled = sorted({c["object"] for c in changed})
     crossed = [f"{module} {v}" for module, result in sorted(evidence["migrations"].items()) for v in result.get("forward_only", [])]
+    store = sorted(module for module, result in evidence["migrations"].items() if result.get("moves"))
     risk = [
         "## Risk",
         "",
@@ -2623,6 +2665,12 @@ def pr_body(evidence: dict) -> str:
                 "(DatabaseAhead), so recover by a forward-fix pin (ADR-1099).",
             ]
             if crossed
+            else [
+                "2. Revert this PR's commit by PR.",
+                "3. A revert may NOT be clean: yadgar-store moved on " + ", ".join(store) + ", and its migrate.rs owns "
+                "the ledger DDL (ADR-1780). Read the store release before a revert; if the ledger moved, forward-fix.",
+            ]
+            if store
             else ["2. Revert this PR's commit by PR.", "3. A revert is clean: this pin crosses no migration (E4)."]
         ),
     ]

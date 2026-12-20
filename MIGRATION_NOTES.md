@@ -8862,3 +8862,39 @@ tests that pin `true`. Admin then comes from the column again. On kind-yadgar
 Max's column is still true, so his `/admin` returns at once; the two
 undeclared users above get theirs back too, because their column is also
 still true. Do not use this rollback on an F2 install (plan, stage 10).
+
+## Auto-pin no longer holds a shared-crate move (ADR-1780): close hold #271 by hand
+
+ADR-1780 (Max, 2026-12-20, "always auto, no holds") amends ADR-1015 (2).
+`scripts/pin_bump.py` no longer counts a shared-crate move as a NEEDS-HUMAN
+reason. This covers a `yadgar-*` crate version move in `Cargo.toml` and its
+Cargo.lock lines, a `yadgar-store` move included (its migrate.rs owns the
+ledger DDL), for a crate whose git source is under `https://github.com/yadgarhq/`.
+The verdict and the pin PR body still list each move, marked as information
+only. A swap to another repository, a registry lock line, an unpinnable or
+overridden crate, a missing Cargo.lock, a new env read (E3), a non-admitted
+migration (E4), a platform move reason and a non-image render change stay
+NEEDS-HUMAN.
+
+**Step for a person: close argocd#271, in this order.** The automation never
+closes a hold. While #271 is open, `auto-pin` decides `none` and
+`auto-pin-merge` merges nothing.
+
+1. The hand pin to 0.51.261 merged first (#277). MEASURED 2026-12-20 with
+   this change, read-only: 0.51.185 -> 0.51.261 is still NEEDS-HUMAN for one
+   E1 reason, the gateway env `YADGAR_RATE_LIMITS` value (it gains
+   `project.write=2:120`). This change keeps that reason, so only a hand pin
+   could move past it.
+2. Merge this change.
+3. Close #271 with a comment that names this change.
+
+The next auto-pin run then skips 0.51.191 (`hold_cleared`) and resumes from
+the pin 0.51.261. A newer release with only crate moves opens its PR.
+
+**Consequence.** A broken store migration now reaches the kind-yadgar
+database with no human read. The store repo's own tests are the only guard.
+A revert of such a pin may not be clean; the pin PR's rollback says so when
+`yadgar-store` moved.
+
+**Rollback: a revert of this merge.** The crate moves are NEEDS-HUMAN again,
+and the next automatic pin that moves a shared crate holds.
