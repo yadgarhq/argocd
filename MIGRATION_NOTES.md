@@ -8869,17 +8869,28 @@ ADR-1780 (Max, 2026-12-20, "always auto, no holds") amends ADR-1015 (2).
 `scripts/pin_bump.py` no longer counts a shared-crate move as a NEEDS-HUMAN
 reason. This covers a `yadgar-*` crate version move in `Cargo.toml` and its
 Cargo.lock lines, a `yadgar-store` move included (its migrate.rs owns the
-ledger DDL). The verdict and the pin PR body still list each move, marked as
-information only. An unpinnable or overridden crate, a missing Cargo.lock, a
-new env read (E3), a non-admitted migration (E4), a platform move reason and
-a non-image render change stay NEEDS-HUMAN.
+ledger DDL), for a crate whose git source is under `https://github.com/yadgarhq/`.
+The verdict and the pin PR body still list each move, marked as information
+only. A swap to another repository, a registry lock line, an unpinnable or
+overridden crate, a missing Cargo.lock, a new env read (E3), a non-admitted
+migration (E4), a platform move reason and a non-image render change stay
+NEEDS-HUMAN.
 
-**Step for a person after this merges: close argocd#271.** The automation
-never closes a hold. While #271 is open, `auto-pin` decides `none` and
-`auto-pin-merge` merges nothing. Close #271 with a comment that names this
-change. The next auto-pin run then skips 0.51.191 (`hold_cleared`) and targets
-the highest published parent chart. That run can still hold for a reason this
-change keeps; it then opens a new hold that names it.
+**Step for a person: close argocd#271, in this order.** The automation never
+closes a hold. While #271 is open, `auto-pin` decides `none` and
+`auto-pin-merge` merges nothing.
+
+1. Merge this change.
+2. Merge the hand pin to 0.51.261 (branch `chore/pin-parent-0.51.261`).
+   MEASURED 2026-12-20 with this change, read-only: 0.51.185 -> 0.51.261 is
+   still NEEDS-HUMAN for one E1 reason, the gateway env `YADGAR_RATE_LIMITS`
+   value (it gains `project.write=2:120`). This change keeps that reason.
+3. Close #271 with a comment that names this change.
+
+The next auto-pin run then skips 0.51.191 (`hold_cleared`) and resumes from
+the new pin. If #271 closes before step 2, that run targets 0.51.261 and
+opens a new hold for the `YADGAR_RATE_LIMITS` reason. That hold also blocks
+every newer automatic pin until a human closes it.
 
 **Consequence.** A broken store migration now reaches the kind-yadgar
 database with no human read. The store repo's own tests are the only guard.

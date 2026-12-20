@@ -1774,11 +1774,17 @@ def locked_crates(source: dict[str, str]) -> set[tuple[str, str, str]] | None:
     }
 
 
+# ADR-1780 lifts a move of a yadgarhq git crate only; another repository or a registry stays a reason.
+SHARED_CRATE_GIT = "https://github.com/yadgarhq/"
+
+
 def crate_findings(module: str, old_source: dict, new_source: dict) -> list[tuple[str | None, str, bool]]:
     """`(crate or None, line, is_move)` for every shared-crate pin that moved, cannot be pinned, or is overridden.
 
-    `is_move` marks a version move (`shared crate X moved A -> B`, `absent` on either side included) and each
-    Cargo.lock line it changes (`now locks` / `no longer locks`). ADR-1780 (Max, 2026-12-20, "always auto, no
+    `is_move` marks a version move of a yadgarhq git crate (`shared crate X moved A -> B`, `absent` on either side
+    included, the same `git` at both sides, under `SHARED_CRATE_GIT`) and each Cargo.lock line whose source is a
+    yadgarhq git repository (`now locks` / `no longer locks`). A swap to another repository, or a lock line from a
+    registry, is no version move and stays a reason. ADR-1780 (Max, 2026-12-20, "always auto, no
     holds"): a move is information, never a NEEDS-HUMAN reason, `yadgar-store` included. Every other finding (an
     unpinnable spec, an override table, a target outside src/, a missing Cargo.toml or Cargo.lock) stays a reason.
     """
@@ -1791,7 +1797,9 @@ def crate_findings(module: str, old_source: dict, new_source: dict) -> list[tupl
     for name in sorted(old.keys() | new.keys()):
         if old.get(name) != new.get(name):
             moved = f"{pin_of(old[name]) if name in old else 'absent'} -> {pin_of(new[name]) if name in new else 'absent'}"
-            findings.append((name, f"{module}: shared crate {name} moved {moved}", True))
+            gits = {str(side[name].get("git") or "") for side in (old, new) if name in side}
+            is_move = len(gits) == 1 and next(iter(gits)).startswith(SHARED_CRATE_GIT)
+            findings.append((name, f"{module}: shared crate {name} moved {moved}", is_move))
         spec = new.get(name)
         if spec is not None and (
             spec.get("workspace") or spec.get("branch") or spec.get("path") or not spec.get("git")
@@ -1813,7 +1821,8 @@ def crate_findings(module: str, old_source: dict, new_source: dict) -> list[tupl
     else:
         for entry in sorted(old_lock ^ new_lock):
             side = "now locks" if entry in new_lock else "no longer locks"
-            findings.append((entry[0], f"{module}: Cargo.lock {side} {entry[0]} {entry[1]} from {entry[2]}", True))
+            is_move = entry[2].startswith("git+" + SHARED_CRATE_GIT)
+            findings.append((entry[0], f"{module}: Cargo.lock {side} {entry[0]} {entry[1]} from {entry[2]}", is_move))
     return findings
 
 

@@ -23,9 +23,10 @@ One constructed case per arm:
   `#[cfg(test)] mod` wrong; a local closure wrapping a lookup (seeder's
   `required`) and a path-qualified const are followed; a new call site whose
   key cannot be resolved (`format!`) is NEEDS-HUMAN, and a moved, added or
-  removed `yadgar-*` crate pin is NOT (ADR-1780: listed by `crate_moves` as
-  information only, also beside an unpinnable spec or a new env read, which
-  stay NEEDS-HUMAN); a DaemonSet, an initContainer and a swap inside the registry are
+  removed yadgarhq git `yadgar-*` crate pin is NOT (ADR-1780: listed by
+  `crate_moves` as information only, also beside an unpinnable spec or a new
+  env read, which stay NEEDS-HUMAN); a swap to another repository and a
+  registry lock line stay NEEDS-HUMAN; a DaemonSet, an initContainer and a swap inside the registry are
   NEEDS-HUMAN; a platform move is left to the operator evidence (car C10,
   `test_pin_platform.py`);
 - E1 rollout tuning (Max ruled 2026-11-07, argocd#215): `spec.minReadySeconds`
@@ -946,6 +947,27 @@ def test_a_cargo_override_or_layout_change_is_needs_human(extra: str) -> None:
     old = with_cargo(tree("e3-old"), "v0.2.17")
     new = with_cargo(tree("e3-old"), "v0.2.17", extra=extra)
     assert pb.boot_audit("gateway", old, new, RENDERED), "an override or layout change passed green"
+
+
+def test_a_crate_move_to_another_repository_stays_needs_human() -> None:
+    """ADR-1780 lifts a version move of a yadgarhq git crate, not a swap of its source repository."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = with_cargo(tree("e3-old"), "v0.2.18")
+    new["Cargo.toml"] = new["Cargo.toml"].replace("https://github.com/yadgarhq/lifecycle.git", "https://github.com/other/lifecycle.git")
+    new["Cargo.lock"] = new["Cargo.lock"].replace("https://github.com/yadgarhq/lifecycle.git", "https://github.com/other/lifecycle.git")
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("shared crate yadgar-lifecycle moved" in r and "other/lifecycle" in r for r in reasons), reasons
+    assert any("Cargo.lock now locks yadgar-lifecycle" in r and "other/lifecycle" in r for r in reasons), reasons
+
+
+def test_a_registry_lock_line_stays_needs_human() -> None:
+    """A `yadgar-*` package locked from a registry (a transitive crates.io name) is no yadgarhq git move."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = copy.deepcopy(old)
+    new["Cargo.lock"] += '\n[[package]]\nname = "yadgar-dial"\nversion = "9.9.9"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\n'
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("Cargo.lock now locks yadgar-dial 9.9.9 from registry+" in r for r in reasons), reasons
+    assert pb.crate_moves("gateway", old, new) == []
 
 
 def test_a_moved_shared_crate_commit_in_cargo_lock_is_not_needs_human() -> None:
