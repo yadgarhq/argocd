@@ -8880,17 +8880,16 @@ NEEDS-HUMAN.
 closes a hold. While #271 is open, `auto-pin` decides `none` and
 `auto-pin-merge` merges nothing.
 
-1. Merge this change.
-2. Merge the hand pin to 0.51.261 (branch `chore/pin-parent-0.51.261`).
-   MEASURED 2026-12-20 with this change, read-only: 0.51.185 -> 0.51.261 is
-   still NEEDS-HUMAN for one E1 reason, the gateway env `YADGAR_RATE_LIMITS`
-   value (it gains `project.write=2:120`). This change keeps that reason.
+1. The hand pin to 0.51.261 merged first (#277). MEASURED 2026-12-20 with
+   this change, read-only: 0.51.185 -> 0.51.261 is still NEEDS-HUMAN for one
+   E1 reason, the gateway env `YADGAR_RATE_LIMITS` value (it gains
+   `project.write=2:120`). This change keeps that reason, so only a hand pin
+   could move past it.
+2. Merge this change.
 3. Close #271 with a comment that names this change.
 
 The next auto-pin run then skips 0.51.191 (`hold_cleared`) and resumes from
-the new pin. If #271 closes before step 2, that run targets 0.51.261 and
-opens a new hold for the `YADGAR_RATE_LIMITS` reason. That hold also blocks
-every newer automatic pin until a human closes it.
+the pin 0.51.261. A newer release with only crate moves opens its PR.
 
 **Consequence.** A broken store migration now reaches the kind-yadgar
 database with no human read. The store repo's own tests are the only guard.
