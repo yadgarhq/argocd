@@ -3,8 +3,10 @@
 `scripts/project_probe.py` reaches each refusal class through a fixed claim.
 The class a claim reaches depends on what `seeder.registry` declares (gateway
 `src/project/classify.rs`): a claim under a declared single-segment root lands
-on that anchor and counts `PROJECT_UNREGISTERED_ORG`; a claim with no declared
-ancestor counts `PROJECT_UNRESOLVABLE`. A registry change that moved either
+on that anchor and counts `PROJECT_UNREGISTERED_ORG`; at gateway 0.17.0 a claim
+with no registered ancestor and no seeded root counts
+`PROJECT_UNREGISTERED_PERSONAL` (nothing emits `PROJECT_UNRESOLVABLE` any more).
+A registry change that moved either
 claim into another class would turn the probe's arm into a measurement of
 nothing, so these tests bind the claims to the declaration.
 """
@@ -50,32 +52,20 @@ def test_the_org_claims_nearest_declared_ancestor_is_a_single_segment_root() -> 
     assert hit in {r["path"].lower() for r in registry()["roots"]}
 
 
-def test_the_unresolvable_claim_has_no_declared_ancestor() -> None:
-    assert nearest(pp.CLAIM) is None
-
-
-# A canonical v7 segment standing in for whatever `GET /auth/whoami` answers
-# at run time (ADR-0959). The personal claim is built from it, so the check
-# below holds for every account the probe could log in as.
-SOME_SEGMENT = "0192f0a0-0000-7000-8000-00000000a11c"
-
-
-def test_the_personal_claim_is_under_the_callers_own_segment_and_undeclared() -> None:
-    claim = pp.personal_claim(SOME_SEGMENT)
-    assert claim.split("/")[:2] == ["local", SOME_SEGMENT]
-    assert nearest(claim) is None
+def test_the_personal_claim_is_local_with_no_segment_and_undeclared() -> None:
+    # PX8 (yadgarhq/docs `plans/projects-refactor-2026-12-22.md`): the probe
+    # sends no `local/<seg>/` claim. `local` is the reserved root, never a
+    # seeded one, so with no row the claim counts PERSONAL.
+    assert pp.PERSONAL_CLAIM.split("/") == ["local", "probe-never-registered"]
+    assert nearest(pp.PERSONAL_CLAIM) is None
 
 
 def test_the_seeder_declares_nothing_under_the_reserved_local_root() -> None:
     # The personal arm counts PROJECT_UNREGISTERED_PERSONAL only while no
-    # ancestor of `local/<own>/probe-never-registered` is registered. The
+    # row holds `local/probe-never-registered`. The
     # declared registry is checked here; private rows made at run time cannot be
     # read by the probe, whose leg (c) goes red and names the cause instead.
     assert not [p for p in declared() if p == "local" or p.startswith("local/")]
-
-
-def test_the_not_member_claim_is_undeclared() -> None:
-    assert nearest(pp.NOT_MEMBER_CLAIM) is None
 
 
 def test_the_archived_claim_is_undeclared_and_under_a_root_the_probe_users_team_holds() -> None:

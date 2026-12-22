@@ -8898,3 +8898,88 @@ A revert of such a pin may not be clean; the pin PR's rollback says so when
 
 **Rollback: a revert of this merge.** The crate moves are NEEDS-HUMAN again,
 and the next automatic pin that moves a shared crate holds.
+
+## The projects refactor, window PR A (yaadgaar #1071 PX8): parent chart 0.55.1, platform 0.2.32, `projectValidation.mode` gone
+
+This PR moves the `yadgar` pin to parent chart 0.55.1 (gateway 0.17.0,
+project 0.6.0, project-db 0.11.0, task 0.8.49, task-db 0.12.0) and every
+operator Application to platform 0.2.32. It deletes `projectValidation.mode`
+from the gateway values, changes the project probe to the 0.17.0 reason
+classes, and adds `cutover/task-db.sql` and `cutover/project-db.sql`.
+
+**Max merges it, inside the cut-over window, at runbook step 9, after
+`cutover/task-db.sql` (step 8) has run.** Merging it moves the live cluster.
+The runbook is yadgarhq/docs `plans/projects-refactor-2026-12-22.md`,
+"The cut-over runbook (R7)". Auto-pin is off (`AUTO_PIN_ENABLED=false`,
+`AUTO_PIN_MERGE=false`, runbook step 1), so nothing else moves a pin.
+
+### The window order (runbook steps 5-10)
+
+5. Stop writes and reads. Turn off automated sync on `root` FIRST, then on
+   `yadgar`. Pause the gateway's KEDA `ScaledObject` at zero
+   (`autoscaling.keda.sh/paused-replicas: "0"`). Confirm no gateway pod runs.
+6. Back up project-db, task-db and iam-db with a logical dump each. Keep the
+   dumps until runbook step 17.
+7. Export `map.tsv` from project-db (the two `SELECT`s in the runbook).
+8. Run `cutover/task-db.sql` against task-db in one transaction, after you
+   replace its `pmap` placeholder with the INSERT generated from `map.tsv`.
+   Both verify counts in the file's header must be 0 before `COMMIT`.
+9. Merge this PR. Sync `yadgar` once, by hand, with `root` and `yadgar`
+   automated sync still off. project-db runs migration 8 and task-db runs
+   migration 9. The seeder changes nothing (the `m-agahi` and `maxagahi`
+   declarations are still present). Confirm the KEDA pause annotation is still
+   on the gateway's `ScaledObject` after the sync.
+10. Run `cutover/project-db.sql` against project-db in one transaction. Check
+    the two anchor ids in task-db first, and `ROLLBACK` unless the final
+    alias `INSERT` adds exactly one row.
+
+Then PX9 (window PR B) is runbook step 11.
+
+### The live NATS check (read only), after the first `/project/create`
+
+At runbook step 14, after a `yaadgaar project create` in a fresh folder, read
+on EVERY gateway replica:
+
+- `yadgar_gateway_registry_broadcast_consuming == 1`
+- `yadgar_gateway_registry_broadcast_publish_failures_total == 0`
+
+A replica at `consuming 0` is not subscribed to
+`yadgar.project.registry.changed`: check that platform 0.2.32's broker ACL
+synced. A publish failure means the creating replica could not broadcast, so
+the other replicas see the new project only at their next poll
+(`registryPollSeconds`, 60 s).
+
+### What removing `projectValidation.mode` also removes (OQ2)
+
+Gateway 0.17.0 has no mode: name resolution is always enforced, and the chart
+fails the render when a values file sets `mode`. With the mode goes the boot
+refusal of trusted headers (`trustUnauthenticatedHeaders`) together with an
+enforcing mode (gateway `src/boot/config.rs`, OQ2): a trusted-header gateway
+now boots, and its names are always enforced. This repository sets no trusted
+headers. `orgGrants: enforcing` stays, because the chart default is
+`counting`. The one remaining boot refusal is `orgGrants: enforcing` together
+with trusted headers.
+
+### Gates and probe
+
+- `scripts/tests/test_project_validation_mode.py` and
+  `scripts/gates/test_project_validation_render.py` now pin no `mode` key, no
+  `YADGAR_PROJECT_VALIDATION_MODE` env, and `orgGrants: enforcing`. The first
+  is a hook-run file: Max confirmed this hook-surface change on 2026-12-22
+  (option a), together with `scripts/tests/test_project_probe.py`.
+- `scripts/project_probe.py`: the routine probe sends
+  `local/probe-never-registered` and expects `PROJECT_UNREGISTERED_PERSONAL`
+  (400). Leg (c) probes PERSONAL, `PROJECT_UNREGISTERED_ORG`,
+  `PROJECT_INVALID`, `PROJECT_ARCHIVED` and the org no-grant
+  `PROJECT_NOT_MEMBER`. It sends no `local/<seg>/` claim, calls no
+  `/auth/whoami`, and expects no `PROJECT_UNRESOLVABLE`. Every name arm is
+  refused; only the no-grant arm under `orgGrants: counting` is served.
+  `--trial unregistered-personal` keeps its name (argocd-verify offers it) and
+  is now the red trial of the PERSONAL assertion: it sends the ORG claim.
+- After the window, runbook step 14 runs the routine probe on argocd-verify;
+  it must pass.
+
+**Rollback** (before runbook step 13): the runbook's rollback. Keep automated
+sync off, restore the three dumps from step 6, revert this merge and PX9's,
+sync, remove the KEDA pause. A revert alone does not work: the older store
+binaries refuse to boot against migrations 8 and 9.
