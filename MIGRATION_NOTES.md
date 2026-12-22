@@ -8935,11 +8935,28 @@ runbook step 1), so nothing else moves a pin.
 8. Run `cutover/task-db.sql` against task-db in one transaction, after you
    replace its `pmap` placeholder with the INSERT generated from `map.tsv`.
    Both verify counts in the file's header must be 0 before `COMMIT`.
-9. Merge A1, then A2. Sync `yadgar` once, by hand, with `root` and `yadgar`
-   automated sync still off. project-db runs migration 8 and task-db runs
-   migration 9. The seeder changes nothing (the `m-agahi` and `maxagahi`
-   declarations are still present). Confirm the KEDA pause annotation is still
-   on the gateway's `ScaledObject` after the sync.
+9. Merge A1, then A2. Then sync `root` by hand, once. `root` renders
+   `applications/*.yaml` from main, so a hand sync of `yadgar` alone deploys
+   the old spec.
+
+   ```sh
+   argocd app sync root
+   ```
+
+   This applies the `yadgar` Application at 0.55.1 and the five platform
+   Applications at 0.2.32. It also turns `yadgar`'s automated sync back on,
+   which is expected now that step 8 is done. Check, read only:
+
+   ```sh
+   argocd app get yadgar -o json | jq -r .spec.source.targetRevision   # must print 0.55.1
+   ```
+
+   Wait until `yadgar` is Synced and Healthy. project-db then runs migration 8
+   and task-db runs migration 9. The seeder changes nothing (the `m-agahi` and
+   `maxagahi` declarations are still present). Confirm that the KEDA pause
+   annotation `autoscaling.keda.sh/paused-replicas: "0"` is still on the
+   gateway's `ScaledObject`.
+
 10. Run the pre-flight query in the header of `cutover/project-db.sql` (expect
     0 rows), then run the file against project-db in one transaction. Check
     the two anchor ids in task-db first. `ROLLBACK` if any statement fails,
