@@ -13,14 +13,39 @@
 --   START TRANSACTION;  then this file;  then the checks below;
 --   COMMIT only when every check holds, otherwise ROLLBACK.
 -- This file deliberately carries no START TRANSACTION and no COMMIT.
+-- A STATEMENT THAT FAILS (any error, a duplicate key included) MEANS ROLLBACK,
+-- NEVER COMMIT: the statements after it depend on it, and a COMMIT would keep
+-- a half-converted registry.
 --
--- Checks:
+-- Pre-flight, BEFORE `START TRANSACTION` (expect 0 rows). project-db migration
+-- 8 adds UNIQUE uq_project_owner_path (owner_key, path). The R3 UPDATE below
+-- makes the `m-agahi/%`, `maxagahi/%` and `quinyx/aws-work` org rows Max's, and
+-- the OQ12 strip then turns Max's `local/<seg>/<rest>` into `<rest>` with the
+-- same owner_key. A Max row whose stripped name equals one of those org rows
+-- is a duplicate key, and the whole strip UPDATE fails. Each row listed here
+-- must be resolved with Max (renamed, merged or deleted) before the window
+-- goes on. The scratch row is left out: the first DELETE below removes it.
+--
+--   SELECT l.id, l.path AS max_local_path, o.id AS org_id, o.path AS org_path
+--     FROM project l
+--     JOIN project o
+--       ON o.owner_user_id IS NULL
+--      AND o.path = SUBSTRING(l.path, LENGTH(SUBSTRING_INDEX(l.path, '/', 2)) + 2)
+--      AND (o.path LIKE 'm-agahi/%' OR o.path LIKE 'maxagahi/%' OR o.path = 'quinyx/aws-work')
+--    WHERE l.path LIKE 'local/%/%/%'
+--      AND l.owner_user_id = 'yadgar:user:01a14b5f-09cc-778e-a7d2-d73135411799'
+--      AND l.path <> 'local/01a14b5f-09cc-778e-a7d2-d73135411799/m-agahi/y1056-e2e-scratch';
+--
+-- Checks inside the transaction, before COMMIT:
 --   - BEFORE the anchor delete (the `m-agahi` / `maxagahi` DELETE below), in
 --     task-db: SELECT COUNT(*) FROM task WHERE project_id IN (<the two anchor ids>);
 --     is 0. Read the two ids first:
 --     SELECT id FROM project WHERE path IN ('m-agahi', 'maxagahi') AND owner_user_id IS NULL;
 --   - The final INSERT into project_alias must add exactly ONE row. If it
 --     adds 0, ROLLBACK.
+--   - After the last statement: no ADR-1767 row is left.
+--       SELECT COUNT(*) FROM project WHERE path LIKE 'local/%/%/%';
+--     Expect 0; if not 0, ROLLBACK.
 --
 -- Max's user id: yadgar:user:01a14b5f-09cc-778e-a7d2-d73135411799
 -- (argocd/applications/yadgar.yaml:534 when the plan was written).
