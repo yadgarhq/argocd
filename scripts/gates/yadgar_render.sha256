@@ -4,7 +4,7 @@ targetRevision  0.55.1
 2355fad035bd3696b4fc741ed21eba814d3f4941a75fa16fb16cc73d4a4f0696  /ConfigMap//audit
 d19a8a2ae018718b5fd1626dade2ec71e47cd2516e203491e319a02e4dab0968  /ConfigMap//gateway-knobs
 a4edab36c3a45ac499e29592f17dc655fc5709f2564f7e001527637c07d64203  /ConfigMap//nats-config
-db6eb90c45df61c986b2492a5db8a53b469e75cbb04a20b453783b08f9af9947  /ConfigMap//seeder-registry
+46110d3a6e36c0492e391e23121dcd8a5d5f4e3607429ba24807569fd513f1af  /ConfigMap//seeder-registry
 d02e53254e0bbef174ebc63af6acf6b3b3e2435f0bf57c6dfd1f20d8542ba7a0  /ConfigMap//shared
 d405ae4f8f1c5258249825d47b70d8ae8391a2fc10725fd8a745682b8fc92930  /Service//gateway
 1f9f9e9e22cce6ab3fafa55822a51d7f3fbf0c79371866313a380424eb91e359  /Service//iam

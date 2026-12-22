@@ -1005,9 +1005,9 @@ DECLARED_EXTRA_PROJECTS = {"estate/smoke": "yadgarhq/estate"}
 # Max's ruling (2026-11-15, yaadgaar #699): roots outside yadgarhq, and the
 # projects under them, so the yadgar ledger's tasks can migrate into yaadgaar.
 # Each root's sourceRepo is yadgarhq/argocd, as for `yadgarhq`; each project's
-# sourceRepo is its own path. `quinyx/aws-work` and `maxagahi/scaleway` name no
-# git repository: they re-home the ledger's `local/aws-work` and `local/scaleway`.
-LEDGER_MIGRATION_ROOTS = {root: "yadgarhq/argocd" for root in ("quinyx", "m-agahi", "maxagahi", "jamshidhq")}
+# sourceRepo is its own path. Max's `local/aws-work` and `m-agahi/agahi.online`
+# name no git repository and are not declared here (projects refactor PX9).
+LEDGER_MIGRATION_ROOTS = {root: "yadgarhq/argocd" for root in ("quinyx", "jamshidhq")}
 LEDGER_MIGRATION_PROJECTS = (
     "quinyx/flux",
     "quinyx/infrastructure",
@@ -1018,18 +1018,8 @@ LEDGER_MIGRATION_PROJECTS = (
     "quinyx/infrastructure-services",
     "quinyx/tf-toolkit",
     "quinyx/terraform-modules",
-    "quinyx/aws-work",
     "quinyx/qwfm",
     "quinyx/ses-portal",
-    "m-agahi/yadgar",
-    "m-agahi/ccpm",
-    "m-agahi/reachgraph",
-    "m-agahi/karyab",
-    "m-agahi/github-runners",
-    "maxagahi/nix",
-    "maxagahi/ledger",
-    "maxagahi/ccpm",
-    "maxagahi/scaleway",
     "jamshidhq/jamshid",
 )
 # ARCHIVED ON PURPOSE, AND THEREFORE NEVER DECLARED AGAIN (ledger 1624, Max's
