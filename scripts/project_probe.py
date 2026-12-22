@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """The 785 refusal-counter probe: front-door coverage of gateway -> project -> project-db.
 
-kind-yadgar runs `gateway.projectValidation.mode: enforcing` (ADR-0967, which
-superseded ADR-0841's `counting` hold; argocd#129), and this probe keeps
-covering the project path end to end. The routine run sends one authenticated,
-read-only MCP call carrying a project claim nobody registered, then checks that
-the matching `yadgar_gateway_project_refusal_total{reason}` rose in Prometheus
-(`--leg-c` sends one call per reason class; see below). The plan is
-yadgarhq/docs `plans/settled-state-smoke-gate.md`, stage 6. It runs on the
-argocd-verify runner (ADR-0840), from `project-probe.yaml` there.
+GATEWAY 0.17.0 (yadgarhq/docs `plans/projects-refactor-2026-12-22.md`, PX8).
+`gateway.projectValidation.mode` is gone (OQ2): name resolution is always
+enforced, so a name the registry does not hold for the caller is always
+REFUSED, never served. A well-formed name with no registered ancestor and no
+seeded root is `PROJECT_UNREGISTERED_PERSONAL` (R4); nothing emits
+`PROJECT_UNRESOLVABLE` any more; and a foreign `local/<seg>/` claim is no
+longer a class of its own (`member::is_foreign_private` is deleted), so this
+probe sends none and reads no `GET /auth/whoami`.
+
+The routine run sends one authenticated, read-only MCP call carrying a project
+claim nobody registered, then checks that the matching
+`yadgar_gateway_project_refusal_total{reason}` rose in Prometheus (`--leg-c`
+sends one call per reason class; see below). The plan is yadgarhq/docs
+`plans/settled-state-smoke-gate.md`, stage 6. It runs on the argocd-verify
+runner (ADR-0840), from `project-probe.yaml` there.
 
     project_probe.py --edge-ca ROOT_PEM [--trial unregistered-personal | --trial no-token | --leg-c]
 
@@ -22,23 +29,21 @@ THE STEPS, in order:
      must not gain it (plan M10).
   3. Log in at the edge (`/auth/login`, user `estate-probe`, password from
      `ESTATE_PROBE_PASSWORD`) and send `tools/call find_tasks` with
-     `X-Yadgar-Project: probe-unregistered/never-registered`. (The personal
-     trial and leg (c) first read the account's own segment; see OWN SEGMENT.)
-     The answer must be the expected one for either mode (THE ANSWER below).
+     `X-Yadgar-Project: local/probe-never-registered`. The answer must be the
+     refusal that claim earns (THE ANSWER below).
   4. Poll Prometheus every 15 s for up to 120 s until the per-pod sum rises.
   5. Read estate's runs again; a `smoke` job that ran inside the window makes
      the run INCONCLUSIVE.
 
-WHY `find_tasks`. The gateway serves five tools (`tools.rs` `SERVED`); three
-write (`is_write`: create_task, edit_task, transition_task) and `read_task`
-needs an id. `tools_call` (`http/dispatch.rs`) runs `attest::attest` — and so
-`Validator::check`, which counts the claim — before any tool work, and in
-`counting` mode the call is then SERVED. A write would land under the bogus
-project. `find_tasks` with `page_size: 1` lists and creates nothing.
+WHY `find_tasks`. The gateway serves five task tools; three write
+(create_task, edit_task, transition_task) and `read_task` needs an id. The
+gateway counts and refuses the claim during attestation, before any tool work.
+`find_tasks` with `page_size: 1` lists and creates nothing even if a gateway
+ever served it.
 
 WHY ONE QUERY. "No series" counts as 0 only when `registry_loaded == 1` is
 present for the same pod IN THE SAME READ: the gateway registers the refusal
-counter lazily, so today's pods carry the gauge and no counter series at all
+counter lazily, so a fresh pod carries the gauge and no counter series at all
 (measured 2026-10-03). Reading both names in one instant query makes "same
 read" literal: one evaluation timestamp, one scrape state.
 
@@ -46,119 +51,78 @@ PER POD, NEVER A BARE `increase()` (ADR-0620). A pod present in both reads must
 not decrease; a decrease is a reset, contributes nothing and is reported. A pod
 new since the first read counts from 0. A pod gone by the last read is reported.
 
-THE ANSWER (`answer_ok`). Under `counting` the call is SERVED (2xx, no
-JSON-RPC error). Under `enforcing` (argocd#129) the gateway refuses the claim
-instead: a 4xx JSON-RPC error whose `data.reason` is the class the claim earns
-(`PROJECT_UNRESOLVABLE` here, the trial's `PROJECT_UNREGISTERED_PERSONAL`, each
-leg (c) arm's own). Either way the counter must still rise. A refusal with any
-other reason, or none, and any refusal outside 4xx are FAIL.
-
-THE DECLARED MODE (`declared_mode`, `answer_for_mode`). The gateway counts a
-claim BEFORE it branches on the mode (`project.rs` `decide`), so the counter
-cannot tell the modes apart. The routine probe and `--trial
-unregistered-personal` therefore first read the mode argocd declares, from
-`applications/yadgar.yaml` in this script's own checkout (`--application`): an
-exact match on `projectValidation: { mode: enforcing }` (the line the render
-gate pins) or `... counting }`, and no line at all means the chart default,
-`counting`. Any other form fails the run closed (exit 1) before anything is
-sent. They then accept ONLY that mode's answer; the other mode's answer is
-mode drift and FAILs. Leg (c) and `--trial no-token` do not read the mode, and
-leg (c) accepts either mode's answer.
+THE ANSWER (`answer_ok`). A 4xx JSON-RPC error whose `data.reason` is the class
+the claim earns (`http/answer.rs` `project_answer`: 400, or 403 for
+`PROJECT_NOT_MEMBER`). The counter must rise too. A served call, a refusal with
+any other reason or none, and any refusal outside 4xx are FAIL. The one
+exception is leg (c)'s no_grant arm under `orgGrants: counting` (below).
 
 THE VERDICT:
-  PASS          the answer is the declared mode's and
-                `PROJECT_UNRESOLVABLE` rose by at least 1.            exit 0
+  PASS          the answer is the PERSONAL refusal and
+                `PROJECT_UNREGISTERED_PERSONAL` rose by at least 1.   exit 0
   INCONCLUSIVE  an estate `smoke` job overlapped, or no rise and a
                 reset or vanished pod could have hidden it.           exit 0
-  FAIL          no rise; the other mode's answer (mode drift); a mode
-                line that cannot be read; a 401, a 5xx or any other
-                non-2xx that is not the expected refusal; a JSON-RPC
-                error that is not the expected refusal; Prometheus or
-                the GitHub API
-                unreachable; no pod with `registry_loaded == 1`; a pod
-                whose value is unknown.                               exit 1
+  FAIL          no rise; a served call; a 401, a 5xx or any other
+                answer that is not the expected refusal; Prometheus
+                or the GitHub API unreachable; no pod with
+                `registry_loaded == 1`; a pod whose value is unknown. exit 1
 
 THE TRIALS (stage 6 acceptance 2 and 3):
-  --trial unregistered-personal sends `local/<own>/probe-never-registered`,
-      where `<own>` is the probe account's own segment (see OWN SEGMENT below).
-      It classifies as `PROJECT_UNREGISTERED_PERSONAL`. The probe's assertion
-      on `PROJECT_UNRESOLVABLE` must then fail. The trial is VALID only when
-      `PROJECT_UNREGISTERED_PERSONAL` rose and neither `PROJECT_UNRESOLVABLE`
-      nor `PROJECT_NOT_MEMBER` did: exit 3 (red, as designed). Anything else
-      is exit 2 (the trial proved nothing). A trial where neither series moved
-      proves nothing. A whoami that fails is exit 1 and sends no call. An
-      answer that is not the declared mode's (served, or the PERSONAL
-      refusal) is exit 1.
+  --trial unregistered-personal is the red trial OF the routine's
+      `PROJECT_UNREGISTERED_PERSONAL` assertion (the name is kept because
+      argocd-verify's `project-probe.yaml` offers it). It sends the ORG claim,
+      `yadgarhq/probe-never-registered`, which counts
+      `PROJECT_UNREGISTERED_ORG`, so the routine assertion must fail. The
+      trial is VALID only when `PROJECT_UNREGISTERED_ORG` rose and
+      `PROJECT_UNREGISTERED_PERSONAL` did not, with no reset, unknown or
+      vanished pod on it: exit 3 (red, as designed). Anything else is exit 2
+      (the trial proved nothing). An answer that is not the ORG refusal is
+      exit 1.
   --trial no-token sends the call with no bearer token. The trial is VALID
       only when the call answered 401 AND every reason's rise is 0 with no
       reset, unknown or vanished pod: exit 3 (red, as designed). Any other
       status, or any counter movement, is exit 2. A read that fails is exit 1.
 
 LEG (C), `--leg-c` (ledger 1624; yadgarhq/docs `plans/project-validation.md`
-stage 5). The flip's gate needs one deliberate probe per reason class, observed
-to count, before its window opens. This mode sends one call per class that a
-probe can reach, in one login, then polls until every class's counter rose:
+stage 5). One deliberate probe per reason class a probe can reach, in one
+login, then a poll until every class's counter rose:
 
-  PROJECT_UNRESOLVABLE           find_tasks   probe-unregistered/never-registered
-  PROJECT_UNREGISTERED_PERSONAL  find_tasks   local/<own>/probe-never-registered
+  PROJECT_UNREGISTERED_PERSONAL  find_tasks   local/probe-never-registered
   PROJECT_UNREGISTERED_ORG       find_tasks   yadgarhq/probe-never-registered
   PROJECT_INVALID                find_tasks   probe-invalid/
   PROJECT_ARCHIVED               create_task  estate/probe-archived
-  PROJECT_NOT_MEMBER             find_tasks   local/<FOREIGN_SEGMENT>/probe
-  no_grant (MODE-AWARE)          find_tasks   yadgarhq/docs
+  PROJECT_NOT_MEMBER (no_grant)  find_tasks   yadgarhq/docs
 
-  - PERSONAL needs the caller's OWN segment: gateway v0.12.16 counts any
-    well-formed `local/<seg>/...` claim whose `<seg>` is not the caller's as
-    `PROJECT_NOT_MEMBER`, before the registry is read (`project.rs`,
-    `member::is_foreign_private`, ADR-0954). It also needs no registered
-    ancestor (`local/<own>` or the claim itself). The probe cannot read
-    private rows (its egress never reaches namespace `yadgar`), so a row
-    there shows as PERSONAL not rising, and the failure says so.
-  - NOT_MEMBER uses a fixed, canonical-shaped segment no account is minted
-    with (a v7 uuid with a zero timestamp). The run refuses before sending
-    anything if it equals the own segment, compared ASCII-case-insensitively
-    as the gateway compares it.
+  - PERSONAL needs no row named `local/probe-never-registered` owned by the
+    probe user. The probe cannot read private rows (its egress never reaches
+    namespace `yadgar`), so such a row shows as PERSONAL not rising, and the
+    failure says so.
   - no_grant (team access stage 9) is a declared org row the probe user holds
     no grant on: the probe user is in `estate-runners`, which grants `estate`
-    only (ADR-0966 B). The arm reads `orgGrants` from the Application (the
-    `projectValidation` line, `declared_org_grants`; none is `counting`). Under
-    `counting` the call is SERVED and `grant_shadow_total{verdict="no_grant"}`
-    must rise. Under `enforcing` it is refused HTTP 403 `PROJECT_NOT_MEMBER` and
-    `refusal_total{reason="PROJECT_NOT_MEMBER"}` must rise by 2 (this arm and the
-    foreign-segment arm), and the shadow counter must NOT rise.
+    only (ADR-0966 B). It is MODE-AWARE on `orgGrants`, read from the
+    Application (`declared_org_grants`; no line is the chart default,
+    `counting`). Under `enforcing` it is refused HTTP 403 `PROJECT_NOT_MEMBER`,
+    `refusal_total{reason="PROJECT_NOT_MEMBER"}` must rise, and the shadow
+    counter must NOT rise. Under `counting` the call is SERVED and
+    `grant_shadow_total{verdict="no_grant"}` must rise instead.
   - ORG needs the root `yadgarhq` declared and the claim itself undeclared:
     the walk then lands on the anchor (`classify.rs`, ADR-0673).
   - INVALID: a trailing `/` fails the grammar before any resolution.
   - ARCHIVED needs `estate/probe-archived` to be an ARCHIVED row, which the
     seeder makes by declaring the path once and then removing it (ADR-0934).
-    It sits under `estate`, the root `estate-runners` holds (ADR-0966).
-    Until both argocd changes have synced, this arm counts ORG (never
-    declared) or resolves (declared and active), and leg (c) is red.
-  - ARCHIVED is the only class decided by the call (ADR-0941): only a WRITE
-    counts it. The call is `create_task` WITHOUT `title`. The gateway counts
-    the claim during attestation, before any tool work (`http/dispatch.rs`),
-    and in `counting` mode then runs the tool, which refuses the missing
-    title (`tools.rs`, `ToolError::Invalid`) before `task` is dialled. So the
-    call writes nothing and is safe to repeat. A SERVED success on this arm
-    means a task WAS written; the run fails and prints the task's id.
+    It sits under `estate`, the root `estate-runners` holds (ADR-0966), so the
+    grant check passes and the archived check answers. A write to an archived
+    project is always refused at 0.17.0. The call is `create_task` WITHOUT
+    `title`, so even a gateway that let the claim through writes nothing. A
+    SERVED success on this arm means a task WAS written; the run fails and
+    prints the task's id.
   - `PROJECT_REGISTRY_UNAVAILABLE` is not probed: it needs the registry down.
 
-An arm's answer passes when it is the expected one for `counting` (served, or
-for ARCHIVED the title refusal) or, under `enforcing`, a 4xx JSON-RPC error
-whose `data.reason` is that arm's class (THE ANSWER above). Exit 0 only when every arm answered as
-expected AND every class's counter rose per pod. Anything else is exit 1,
-INCONCLUSIVE included (a smoke overlap, a reset or a vanished pod): leg (c)
-needs a clean proof, so dispatch again. `project-probe.yaml` names these runs
-`project-probe leg-c`, and `preflip_gate.py` reads the newest one.
-
-OWN SEGMENT (ADR-0959). `--leg-c` and `--trial unregistered-personal` read
-`GET /auth/whoami` with the login's bearer token right after login. The answer
-is `{"account_segment": "<uuid>", "user_id": "yadgar:user:<uuid>"}` (gateway
-#124). The run fails closed (exit 1, no MCP call sent) on any answer but 200, a
-missing or null `account_segment`, a segment that is not a canonical v7 uuid as
-gateway `project/account.rs` spells one, or a `user_id` that is not
-`yadgar:user:` + that segment. It never falls back to a guessed claim. The
-routine probe and `--trial no-token` do not call whoami.
+Exit 0 only when every arm answered as expected AND every class's counter rose
+per pod. Anything else is exit 1, INCONCLUSIVE included (a smoke overlap, a
+reset or a vanished pod): leg (c) needs a clean proof, so dispatch again.
+`project-probe.yaml` names these runs `project-probe leg-c`, and
+`preflip_gate.py` reads the newest one.
 
 NEVER PRINTED: the password and the bearer token.
 
@@ -191,13 +155,12 @@ REFUSALS = "yadgar_gateway_project_refusal_total"
 # only while `gateway.projectValidation.orgGrants` is `counting`.
 SHADOW = "yadgar_gateway_project_grant_shadow_total"
 LOADED = "yadgar_gateway_project_registry_loaded"
-UNRESOLVABLE = "PROJECT_UNRESOLVABLE"
 PERSONAL = "PROJECT_UNREGISTERED_PERSONAL"
 UNREGISTERED_ORG = "PROJECT_UNREGISTERED_ORG"
 INVALID = "PROJECT_INVALID"
 ARCHIVED = "PROJECT_ARCHIVED"
-NOT_MEMBER = "PROJECT_NOT_MEMBER"  # gateway `src/project.rs` Reason::NotMember
-REASONS = (UNRESOLVABLE, PERSONAL, UNREGISTERED_ORG, INVALID, ARCHIVED, NOT_MEMBER)
+NOT_MEMBER = "PROJECT_NOT_MEMBER"  # gateway `src/project/refusal.rs` Reason::NotMember
+REASONS = (PERSONAL, UNREGISTERED_ORG, INVALID, ARCHIVED, NOT_MEMBER)
 # The no_grant arm's counter under `orgGrants: counting`, held in `Reading.refusals`
 # beside the reasons under a key no reason can equal.
 SHADOW_NO_GRANT = "shadow:no_grant"
@@ -205,25 +168,16 @@ SHADOW_NO_GRANT = "shadow:no_grant"
 # `estate-runners`, which grants `estate` only; ADR-0966 B).
 NO_GRANT_CLAIM = "yadgarhq/docs"
 
-# No ancestor of this claim is registered: `classify` (gateway
-# `src/project/classify.rs`) returns `Unresolvable`.
-CLAIM = "probe-unregistered/never-registered"
-# The personal claim is `local/<own segment>/<PERSONAL_SUFFIX>`, built at run
-# time from `GET /auth/whoami` (ADR-0959); see `personal_claim`. Under the
-# caller's own segment with no registered ancestor it is `UnregisteredPersonal`.
-PERSONAL_SUFFIX = "probe-never-registered"
-# A canonical-shaped v7 segment with a zero timestamp, which no real account is
-# minted with. Never the caller's own, so the claim counts NOT_MEMBER before the
-# registry is read (gateway `member::is_foreign_private`). Asserted at run time.
-FOREIGN_SEGMENT = "00000000-0000-7000-8000-000000000000"
-NOT_MEMBER_CLAIM = f"local/{FOREIGN_SEGMENT}/probe"
-USER_ID_PREFIX = "yadgar:user:"  # gateway `src/project/account.rs`
-WHOAMI = "/auth/whoami"
-# Leg (c)'s three further claims; see the docstring for why each reaches its
-# class. `scripts/gates/test_probe_claims.py` binds the first and the last to
-# the declared registry. `ARCHIVED_ON_PURPOSE` in `test_yadgar_application.py`
-# is imported from `ARCHIVED_CLAIM` and `RETIRED_ARCHIVED_CLAIMS`, so the
-# declaration can never re-declare either archived row.
+# The routine claim and leg (c)'s PERSONAL arm. `local` is the reserved root,
+# never a seeded one, and no row holds this name, so gateway 0.17.0's
+# `classify` finds no hit and answers `UnregisteredPersonal` (R4). PX8: no
+# `local/<seg>/` claim is sent.
+PERSONAL_CLAIM = "local/probe-never-registered"
+# Leg (c)'s further claims; see the docstring for why each reaches its class.
+# `scripts/gates/test_probe_claims.py` binds them to the declared registry.
+# `ARCHIVED_ON_PURPOSE` in `test_yadgar_application.py` is imported from
+# `ARCHIVED_CLAIM` and `RETIRED_ARCHIVED_CLAIMS`, so the declaration can never
+# re-declare either archived row.
 #
 # THE ARCHIVED ARM LIVES UNDER `estate/` (team access stage 9 step 3, ADR-0966).
 # The probe user is in `estate-runners`, which holds `readWrite` on `estate`
@@ -242,24 +196,19 @@ RETIRED_ARCHIVED_CLAIMS = ("yadgarhq/probe-archived",)
 APPLICATION = Path(__file__).resolve().parents[1] / "applications" / "yadgar.yaml"
 
 COUNTING, ENFORCING = "counting", "enforcing"
-# The ONLY forms of the mode line this probe reads, matched whole after
-# stripping indentation: `projectValidation: { mode: M }`, or with the org-grants
-# knob beside it, `projectValidation: { mode: M, orgGrants: G }` (team access,
-# plans/team-access.md section 5). `scripts/gates/test_project_validation_render.py`
+# The ONLY form of the `projectValidation` line leg (c) reads, matched whole
+# after stripping indentation. `scripts/gates/test_project_validation_render.py`
 # pins the enforcing one (`PROJECT_VALIDATION_LINE`). No line at all is the
-# gateway chart's defaults, `counting` for both. Anything else mentioning
-# `projectValidation` outside a comment fails the run closed.
-MODE_LINE = re.compile(r"projectValidation: \{ mode: (counting|enforcing)(?:, orgGrants: (counting|enforcing))? \}")
+# gateway chart's default, `counting`. Anything else mentioning
+# `projectValidation` outside a comment fails the run closed; a `mode:` there
+# is named as removed, because gateway 0.17.0 refuses to render it.
+ORG_GRANTS_LINE = re.compile(r"projectValidation: \{ orgGrants: (counting|enforcing) \}")
 
 QUERY = f'{{__name__=~"{REFUSALS}|{SHADOW}|{LOADED}",namespace="yadgar",app="gateway"}}'
 
 PROTOCOL_VERSION = "2026-07-28"  # gateway `src/mcp.rs` PROTOCOL_VERSION
 TOOL = "find_tasks"
 WRITE_TOOL = "create_task"
-# The gateway's exact refusal for a missing title (gateway `src/tools.rs`,
-# `ToolError::Invalid`). Matched whole: another failure that merely mentions a
-# title is not proof that nothing was written.
-TITLE_REQUIRED = "`title` is required"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -270,49 +219,20 @@ class Arm:
     arguments: dict
 
 
-def is_canonical_segment(segment: object) -> bool:
-    """Gateway `account.rs` `is_canonical_user_id`, less the prefix: a lower-case v7 uuid."""
-    if not isinstance(segment, str) or len(segment) != 36:
-        return False
-    for i, c in enumerate(segment):
-        if i in (8, 13, 18, 23):
-            if c != "-":
-                return False
-        elif c not in "0123456789abcdef":
-            return False
-    return segment[14] == "7" and segment[19] in "89ab"
-
-
-def personal_claim(own_segment: str) -> str:
-    return f"local/{own_segment}/{PERSONAL_SUFFIX}"
-
-
-def same_segment(a: str, b: str) -> bool:
-    """Whether two `local/` segments name one account: ASCII-case-insensitive, as the gateway compares."""
-    return a.lower() == b.lower()
-
-
-def leg_c_arms(own_segment: str, org_grants: str = COUNTING) -> tuple[Arm, ...]:
-    """Leg (c)'s arms, one per probed reason. The PERSONAL claim is the caller's own.
+def leg_c_arms(org_grants: str = COUNTING) -> tuple[Arm, ...]:
+    """Leg (c)'s arms, one per probed reason.
 
     The last arm is MODE-AWARE (team access stage 9): `find_tasks` on a declared
     row the probe user has no grant on. Under `orgGrants: counting` the call is
     served and `grant_shadow_total{verdict="no_grant"}` rises; under `enforcing`
     it is refused 403 `PROJECT_NOT_MEMBER` and the refusal counter rises.
     """
-    if same_segment(FOREIGN_SEGMENT, own_segment):
-        raise ProbeError(
-            f"the NOT_MEMBER arm's segment {FOREIGN_SEGMENT} is this account's own; "
-            "that claim would not count PROJECT_NOT_MEMBER"
-        )
     return (
-        Arm(UNRESOLVABLE, CLAIM, TOOL, {"page_size": 1}),
-        Arm(PERSONAL, personal_claim(own_segment), TOOL, {"page_size": 1}),
+        Arm(PERSONAL, PERSONAL_CLAIM, TOOL, {"page_size": 1}),
         Arm(UNREGISTERED_ORG, ORG_CLAIM, TOOL, {"page_size": 1}),
         Arm(INVALID, INVALID_CLAIM, TOOL, {"page_size": 1}),
         # NO `title`: the one argument whose absence makes the write a no-op.
         Arm(ARCHIVED, ARCHIVED_CLAIM, WRITE_TOOL, {}),
-        Arm(NOT_MEMBER, NOT_MEMBER_CLAIM, TOOL, {"page_size": 1}),
         Arm(NOT_MEMBER if org_grants == ENFORCING else SHADOW_NO_GRANT, NO_GRANT_CLAIM, TOOL, {"page_size": 1}),
     )
 
@@ -429,8 +349,9 @@ def evaluate(expected: str, deltas: dict[str, Delta]) -> Verdict:
 
 
 def trial_valid(deltas: dict[str, Delta]) -> bool:
-    u, p, n = deltas[UNRESOLVABLE], deltas[PERSONAL], deltas[NOT_MEMBER]
-    return p.rise >= 1 and u.rise == 0 and n.rise == 0 and not (u.resets or u.unknown or u.missing)
+    """The red trial: ORG rose and the routine's PERSONAL series did not, cleanly."""
+    o, p = deltas[UNREGISTERED_ORG], deltas[PERSONAL]
+    return o.rise >= 1 and p.rise == 0 and not (p.resets or p.unknown or p.missing)
 
 
 # --- estate's smoke runs ------------------------------------------------------
@@ -477,7 +398,6 @@ class Transport(Protocol):
     def prom_query(self, query: str) -> dict: ...
     def github_get(self, path: str) -> dict: ...
     def edge_post(self, path: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]: ...
-    def edge_get(self, path: str, headers: dict[str, str]) -> tuple[int, bytes]: ...
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
@@ -523,9 +443,6 @@ class Network:
     def edge_post(self, path: str, headers: dict[str, str], body: bytes) -> tuple[int, bytes]:
         return self._edge("POST", path, {"content-type": "application/json", **headers}, body)
 
-    def edge_get(self, path: str, headers: dict[str, str]) -> tuple[int, bytes]:
-        return self._edge("GET", path, headers, None)
-
     def _edge(self, method: str, path: str, headers: dict[str, str], body: bytes | None) -> tuple[int, bytes]:
         context = ssl.create_default_context(cafile=self.args.edge_ca)
         conn = _PinnedHTTPS(self.args.edge_address, self.args.edge_host, self.args.edge_port, context, 30)
@@ -539,89 +456,31 @@ class Network:
             conn.close()
 
 
-def _mode_lines(application: Path) -> list[re.Match[str]]:
-    """The `projectValidation` lines of the Application, each matched whole. Fails closed."""
+def declared_org_grants(application: Path) -> str:
+    """The `orgGrants` knob argocd declares for the gateway; `counting` when absent (the chart default). Fails closed.
+
+    Standard library only, so an exact text match on the one line the render
+    gate pins rather than a YAML parse. Raises `ProbeError` when the file cannot
+    be read, or when any non-comment line mentions `projectValidation` in a form
+    `ORG_GRANTS_LINE` does not name, or when more than one does.
+    """
     try:
         text = application.read_text()
     except OSError as e:
-        raise ProbeError(f"cannot read the declared mode from {application}: {e}") from e
+        raise ProbeError(f"cannot read the declared orgGrants from {application}: {e}") from e
     found = [
         line.strip()
         for line in text.splitlines()
         if "projectValidation" in line and not line.lstrip().startswith("#")
     ]
-    matches = [MODE_LINE.fullmatch(line) for line in found]
+    matches = [ORG_GRANTS_LINE.fullmatch(line) for line in found]
     if len(found) > 1 or any(m is None for m in matches):
+        removed = " (`mode` is removed at gateway 0.17.0)" if any("mode:" in line for line in found) else ""
         raise ProbeError(
-            f"{application}: cannot read the declared projectValidation mode from {found!r}; "
-            "expected exactly one line `projectValidation: { mode: counting|enforcing"
-            "[, orgGrants: counting|enforcing] }` or none"
+            f"{application}: cannot read the declared projectValidation from {found!r}{removed}; "
+            "expected exactly one line `projectValidation: { orgGrants: counting|enforcing }` or none"
         )
-    return [m for m in matches if m]
-
-
-def declared_mode(application: Path) -> str:
-    """The `projectValidation` mode argocd declares for the gateway. Fails closed.
-
-    Standard library only, so an exact text match on the one line the render
-    gate pins rather than a YAML parse. Raises `ProbeError` when the file cannot
-    be read, or when any non-comment line mentions `projectValidation` in a form
-    `MODE_LINE` does not name, or when more than one does. No line is the chart
-    default, `counting`.
-    """
-    lines = _mode_lines(application)
-    return lines[0].group(1) if lines else COUNTING
-
-
-def declared_org_grants(application: Path) -> str:
-    """The `orgGrants` knob argocd declares beside the mode; `counting` when absent (the chart default)."""
-    lines = _mode_lines(application)
-    return (lines[0].group(2) or COUNTING) if lines else COUNTING
-
-
-def answer_for_mode(arm: Arm, status: int, answer: dict, mode: str) -> tuple[bool, str]:
-    """`answer_ok`, narrowed to the one answer the declared mode allows.
-
-    The gateway counts a claim BEFORE it branches on the mode (`project.rs`
-    `decide`), so a counter rise cannot tell the modes apart; only the answer
-    can. Under `enforcing` a served call means the gateway drifted to
-    `counting`; under `counting` a refusal means it drifted to `enforcing`.
-    """
-    ok, detail = answer_ok(arm, status, answer)
-    if not ok:
-        return ok, detail
-    refused = isinstance(answer.get("error"), dict)
-    if mode == ENFORCING and not refused:
-        return False, f"{detail}, but argocd declares enforcing: mode drift, the gateway served a claim it must refuse"
-    if mode == COUNTING and refused:
-        return False, f"{detail}, but argocd declares counting: mode drift, the gateway refused a claim it must serve"
-    return True, detail
-
-
-def own_segment(transport: Transport, token: str) -> str:
-    """The caller's own `local/` segment from `GET /auth/whoami` (ADR-0959). Fails closed.
-
-    Raises `ProbeError` on anything but a 200 whose `account_segment` is a
-    canonical v7 uuid and whose `user_id` is exactly `yadgar:user:` + it. The
-    caller then sends nothing: a guessed segment would make the PERSONAL arm
-    count NOT_MEMBER and prove nothing.
-    """
-    status, raw = transport.edge_get(WHOAMI, {"authorization": f"Bearer {token}"})
-    say(f"whoami: HTTP {status}")
-    if status != 200:
-        raise ProbeError(f"whoami answered HTTP {status}; the own segment is unknown, so no personal claim is built")
-    answer = _json(raw)
-    if "account_segment" not in answer:
-        raise ProbeError("whoami answered 200 without `account_segment`; no personal claim is built")
-    segment = answer["account_segment"]
-    if segment is None:
-        raise ProbeError("whoami answered a null `account_segment` (a non-canonical user_id); no personal claim is built")
-    if not is_canonical_segment(segment):
-        raise ProbeError(f"whoami answered a malformed `account_segment` {str(segment)[:64]!r}; no personal claim is built")
-    if answer.get("user_id") != USER_ID_PREFIX + segment:
-        raise ProbeError("whoami's `user_id` is not `yadgar:user:` + its `account_segment`; no personal claim is built")
-    say(f"whoami: own segment {segment}")
-    return segment
+    return matches[0].group(1) if matches else COUNTING
 
 
 def mcp_call(token: str | None, claim: str, tool: str = TOOL, arguments: dict | None = None) -> tuple[dict[str, str], bytes]:
@@ -667,7 +526,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument(
         "--application",
         default=str(APPLICATION),
-        help="argocd's applications/yadgar.yaml, read for the declared projectValidation mode",
+        help="argocd's applications/yadgar.yaml, read by leg (c) for the declared orgGrants",
     )
     p.add_argument("--poll-interval", type=float, default=15.0)
     p.add_argument("--poll-timeout", type=float, default=120.0)
@@ -692,11 +551,12 @@ def run(
 ) -> int:
     if args.leg_c:
         return run_leg_c(args, transport, env, now, sleep)
-    # The routine probe and the personal trial judge their one answer as leg (c)
-    # judges an arm (`answer_ok`), narrowed to the mode argocd declares
-    # (`answer_for_mode`): served under `counting`, or under `enforcing` a 4xx
-    # refusal naming this claim's class. The counter must rise either way.
-    arm = Arm(UNRESOLVABLE, CLAIM, TOOL, {"page_size": 1})
+    # The routine probe and the red trial judge their one answer as leg (c)
+    # judges an arm (`answer_ok`): a 4xx refusal naming the claim's class. The
+    # counter must rise too.
+    arm = Arm(PERSONAL, PERSONAL_CLAIM, TOOL, {"page_size": 1})
+    if args.trial == "unregistered-personal":
+        arm = Arm(UNREGISTERED_ORG, ORG_CLAIM, TOOL, {"page_size": 1})
     send_token = args.trial != "no-token"
     password = env.get("ESTATE_PROBE_PASSWORD", "")
     if send_token and not password:
@@ -704,10 +564,6 @@ def run(
         return EXIT_FAIL
 
     try:
-        mode = None
-        if send_token:
-            mode = declared_mode(Path(args.application))
-            say(f"declared mode: {mode} ({args.application})")
         start = now()
         overlap = smoke_overlaps(transport, args.estate_repo, args.smoke_workflow, start, start)
         if overlap:
@@ -725,14 +581,12 @@ def run(
             if not token:
                 say(f"FAIL: login as {args.username} answered HTTP {status} with no token")
                 return EXIT_FAIL
-            if args.trial == "unregistered-personal":
-                arm = Arm(PERSONAL, personal_claim(own_segment(transport, token)), TOOL, {"page_size": 1})
 
         headers, body = mcp_call(token, arm.claim, arm.tool, arm.arguments)
         status, raw = transport.edge_post("/", headers, body)
-        # No token (the no-token trial): judged on its 401 below, never on a mode.
+        # No token (the no-token trial): judged on its 401 below.
         answer = _json(raw)
-        call_ok, detail = answer_for_mode(arm, status, answer, mode) if mode else answer_ok(arm, status, answer)
+        call_ok, detail = answer_ok(arm, status, answer)
         say(f"call: tools/call {arm.tool} claim={arm.claim} -> {detail}")
 
         after, deltas = before, {r: Delta() for r in REASONS}
@@ -741,8 +595,8 @@ def run(
             after = read(transport, f"poll {attempt}")
             deltas = {r: compare(before, after, r) for r in REASONS}
             # Wait for the series the verdict asserts. A trial may stop on
-            # either: it needs to see whichever one the call moved.
-            watched = REASONS if args.trial else (UNRESOLVABLE,)
+            # any: it needs to see whichever one the call moved.
+            watched = REASONS if args.trial else (PERSONAL,)
             if any(deltas[r].rise >= 1 for r in watched):
                 break
         end = now()
@@ -768,24 +622,19 @@ def run(
         say(f"FAIL: {e}")
         return EXIT_FAIL
 
-    verdict = evaluate(UNRESOLVABLE, deltas)
+    verdict = evaluate(PERSONAL, deltas)
     say(f"{verdict.kind}: {verdict.message}")
     if verdict.kind == INCONCLUSIVE:
         # A reset or a vanished pod: green, but visible on the run's summary.
         print(f"::warning::project-probe {verdict.message}", flush=True)
     if args.trial == "unregistered-personal":
         if trial_valid(deltas):
-            say(
-                f"trial: VALID — the assertion is red as designed; {PERSONAL} moved and neither "
-                f"{UNRESOLVABLE} nor {NOT_MEMBER} did"
-            )
+            say(f"trial: VALID — the assertion is red as designed; {UNREGISTERED_ORG} moved and {PERSONAL} did not")
             return EXIT_TRIAL_RED
         say(
-            f"trial: INVALID — needs {PERSONAL} to rise and neither {UNRESOLVABLE} nor {NOT_MEMBER}; "
+            f"trial: INVALID — needs {UNREGISTERED_ORG} to rise and {PERSONAL} not to move; "
             f"moved: {moved(deltas)}"
         )
-        if deltas[PERSONAL].rise < 1:
-            say(f"trial: a registered row at local/<own> or {arm.claim} would resolve the claim and count nothing")
         return EXIT_TRIAL_INVALID
     return EXIT_FAIL if verdict.kind == FAIL else EXIT_PASS
 
@@ -793,12 +642,12 @@ def run(
 def answer_ok(arm: Arm, status: int, answer: dict) -> tuple[bool, str]:
     """Whether one probe call answered as its arm expects, and what it said.
 
-    Expected: served under `counting` (for ARCHIVED, the title refusal), or
-    under `enforcing` a JSON-RPC error whose `data.reason` is the arm's class
-    on a 4xx. The gateway refuses a caller's claim with 400, or 403 for
-    NOT_MEMBER (`http/answer.rs` `project_answer`); its one 5xx refusal is
+    Expected: a JSON-RPC error whose `data.reason` is the arm's class on a 4xx.
+    The gateway refuses a caller's claim with 400, or 403 for NOT_MEMBER
+    (`http/answer.rs` `project_answer`); its one 5xx refusal is
     PROJECT_REGISTRY_UNAVAILABLE, which no arm probes. A 5xx is never the
-    expected answer, whatever reason it carries.
+    expected answer, whatever reason it carries. A served call is never
+    expected either: gateway 0.17.0 has no counting mode for names.
 
     Never echoes a served payload except the ARCHIVED arm's written task id,
     which is what someone needs to find and remove the row.
@@ -807,26 +656,24 @@ def answer_ok(arm: Arm, status: int, answer: dict) -> tuple[bool, str]:
     if isinstance(error, dict):
         reason = (error.get("data") or {}).get("reason") if isinstance(error.get("data"), dict) else None
         if reason == arm.reason and 400 <= status < 500:
-            return True, f"HTTP {status} refused {reason} (enforcing)"
+            return True, f"HTTP {status} refused {reason}"
         return False, (
             f"HTTP {status} error {error.get('code')} reason {reason!r}, "
-            f"expected a 4xx refusing {arm.reason} or a served call"
+            f"expected a 4xx refusing {arm.reason}"
         )
     if not 200 <= status < 300:
         return False, f"HTTP {status}"
     result = answer.get("result") if isinstance(answer.get("result"), dict) else {}
-    if arm.tool != WRITE_TOOL:
-        return True, f"HTTP {status} ({'isError' if result.get('isError') else 'served'})"
-    text = " ".join(str(c.get("text", "")) for c in result.get("content", []) if isinstance(c, dict))
-    if result.get("isError") and text.strip() == TITLE_REQUIRED:
-        return True, f"HTTP {status} tool refused the missing title; nothing written"
-    if not result.get("isError"):
+    if arm.tool == WRITE_TOOL and not result.get("isError"):
         written = result.get("structuredContent") or {}
         return False, (
             f"HTTP {status} SERVED: a task was WRITTEN under {arm.claim} "
             f"(id {written.get('id')!r}, number {written.get('number')!r}); remove it"
         )
-    return False, f"HTTP {status} isError, but not the missing-title refusal: {text[:200]!r}"
+    return False, (
+        f"HTTP {status} served ({'isError' if result.get('isError') else 'answered'}), "
+        f"expected a 4xx refusing {arm.reason}: the gateway must refuse this claim"
+    )
 
 
 def no_grant_answer(arm: Arm, status: int, answer: dict, org_grants: str) -> tuple[bool, str]:
@@ -839,7 +686,9 @@ def no_grant_answer(arm: Arm, status: int, answer: dict, org_grants: str) -> tup
     if org_grants == COUNTING:
         if refused:
             return False, f"HTTP {status} refused, but argocd declares orgGrants counting: mode drift, the gateway refused a claim it must serve"
-        return answer_ok(arm, status, answer)
+        if not 200 <= status < 300:
+            return False, f"HTTP {status}"
+        return True, f"HTTP {status} served (orgGrants counting)"
     if not refused:
         return False, f"HTTP {status} served, but argocd declares orgGrants enforcing: mode drift, the gateway served a claim it must refuse"
     if status != 403:
@@ -862,9 +711,12 @@ def run_leg_c(
     failures: list[str] = []
     try:
         # The no_grant arm is mode-aware: it reads the declared `orgGrants` knob
-        # (and only that; leg (c) accepts either `mode`) before anything is sent.
+        # before anything is sent.
         org_grants = declared_org_grants(Path(args.application))
         say(f"declared orgGrants: {org_grants}")
+        arms = leg_c_arms(org_grants)
+        # One rise per arm, each arm counting its own series.
+        needed = {arm.reason: 1 for arm in arms}
         start = now()
         overlap = smoke_overlaps(transport, args.estate_repo, args.smoke_workflow, start, start)
         if overlap:
@@ -880,15 +732,6 @@ def run_leg_c(
         if not token:
             say(f"FAIL: login as {args.username} answered HTTP {status} with no token")
             return EXIT_FAIL
-        own = own_segment(transport, token)
-        arms = leg_c_arms(own, org_grants)
-        # One rise per arm: under `enforcing` the no_grant arm and the foreign
-        # segment arm both count NOT_MEMBER, so that counter must rise by 2.
-        needed = {r: 1 for r in REASONS}
-        if org_grants == ENFORCING:
-            needed[NOT_MEMBER] = 2
-        else:
-            needed[SHADOW_NO_GRANT] = 1
 
         for arm in arms:
             headers, body = mcp_call(token, arm.claim, arm.tool, arm.arguments)
@@ -931,10 +774,6 @@ def run_leg_c(
     for reason, d in deltas.items():
         verdict = evaluate(reason, deltas)
         if verdict.kind == PASS:
-            if d.rise < needed[reason]:
-                failures.append(
-                    f"{reason} rose by {d.rise:g}, expected at least {needed[reason]} (one per arm that counts it)"
-                )
             continue
         if verdict.kind == INCONCLUSIVE:
             failures.append(f"{verdict.message}; leg (c) needs a clean proof, dispatch again")
@@ -942,8 +781,8 @@ def run_leg_c(
             failures.append(f"{reason} did not rise: {verdict.message}")
             if reason == PERSONAL:
                 failures.append(
-                    f"{PERSONAL} did not rise: a registered private row at local/{own} or "
-                    f"{personal_claim(own)} would resolve the claim; the probe cannot read private rows"
+                    f"{PERSONAL} did not rise: a private row named {PERSONAL_CLAIM} owned by the probe user "
+                    "would resolve the claim; the probe cannot read private rows"
                 )
 
     for f in failures:
