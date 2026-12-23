@@ -190,10 +190,10 @@ spec:
           iam: { tls: { enabled: true } } # DIAL to iam
           task: { tls: { enabled: true } } # DIAL to task
           project: { tls: { enabled: true } } # DIAL to project
-          # DIAL to tag (tag S8). `false` until `platform` mints `tag-tls`: under the
-          # tag S8 contract (gateway#261), `true` with no `tag-tls` Secret exits the
-          # gateway at boot. Flip to `true` in the PR that mints the leaf.
-          tag: { tls: { enabled: false } }
+          # DIAL to tag (tag S8; TLS on in tag P6). `platform` mints `tag-tls`, and
+          # `tag` below serves TLS on it with `clientAuth: "required"`; the gateway
+          # presents `gateway-client-tls` on this dial too.
+          tag: { tls: { enabled: true } }
           # THE CLIENT LEAF EACH CALLER PRESENTS ON ITS DIALS (ledger 770, ADR-0852).
           # `platform` issues `gateway-client-tls`, `iam-client-tls`, `task-client-tls`
           # and `project-client-tls`. This value and `iamDb`, `taskDb` and `projectDb`
@@ -467,6 +467,55 @@ spec:
               storage:
                 className: standard
 
+        # ── THE TAG PAIR (tag P6, yadgarhq/docs plans/the-tag-module.md) ───────────
+        # The `project` pair's shape, at the live posture from the first sync: TLS on
+        # both hops, `clientAuth: "required"` on both servers, each server's own
+        # leaf as its client CA, and `tag-client-tls` (CN `tag-caller`) presented to
+        # `tag-db`. These are new servers with no running caller, so the
+        # off → optional → required staging (ADR-0884) has nothing to protect.
+        #
+        # `tag.networkPolicy.clients` is `[gateway]`, REPLACING the chart's
+        # `[gateway, task, memory, wiki, agent-prompt]`: the gateway is tag's only
+        # caller on this cluster (tag S8). `memory`, `wiki` and `agent-prompt` do not
+        # exist, and `task` does not call tag yet; each joins in the change that
+        # makes it a caller. `tag-db` admits `tag` alone, because no module but its
+        # twin reaches a `-db` (ADR-0936, ADR-0938).
+        tag:
+          autoscaling: { enabled: true }
+          tls:
+            enabled: true
+            clientAuth: "required"
+            clientCaSecret: tag-tls
+            clientCaSecretKey: ca.crt
+          tagDb: { tls: { enabled: true, clientCertSecret: tag-client-tls } }
+          networkPolicy:
+            {
+              enabled: true,
+              clients: [gateway],
+              scrapeFrom: { namespace: observability },
+            }
+
+        tag-db:
+          autoscaling: { enabled: true }
+          tls:
+            enabled: true
+            clientAuth: "required"
+            clientCaSecret: tag-db-tls
+            clientCaSecretKey: ca.crt
+          networkPolicy:
+            {
+              enabled: true,
+              clients: [tag],
+              scrapeFrom: { namespace: observability },
+            }
+          # `create: true` restates the parent's default. NO `className`, unlike the
+          # three instances above: this one was CREATED by parent 0.55.9 with the
+          # chart's empty class, so the cluster default (`standard` on kind) bound,
+          # and mariadb-operator's `inmutable` webhook compares the whole value, so
+          # adding the field now would be refused as a change (see `iam-db`).
+          database:
+            create: true
+
         # ── THE D35 SEEDER: THIS ORGANISATION'S PROJECT REGISTRY ─────────────────────
         # plans/the-d35-seeder.md stage 7. THIS BLOCK IS THE ONE SOURCE OF THE
         # REGISTRY (ADR-0705, ADR-0713): the seeder Job sends it whole to `project`'s
@@ -578,6 +627,9 @@ spec:
               - path: yadgarhq/argocd-verify
                 displayName: argocd-verify
                 sourceRepo: yadgarhq/argocd-verify
+              - path: yadgarhq/cache
+                displayName: cache
+                sourceRepo: yadgarhq/cache
               - path: yadgarhq/chart
                 displayName: chart
                 sourceRepo: yadgarhq/chart
@@ -623,6 +675,12 @@ spec:
               - path: yadgarhq/store
                 displayName: store
                 sourceRepo: yadgarhq/store
+              - path: yadgarhq/tag
+                displayName: tag
+                sourceRepo: yadgarhq/tag
+              - path: yadgarhq/tag-db
+                displayName: tag-db
+                sourceRepo: yadgarhq/tag-db
               - path: yadgarhq/task
                 displayName: task
                 sourceRepo: yadgarhq/task
