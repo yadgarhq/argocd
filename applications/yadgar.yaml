@@ -190,6 +190,10 @@ spec:
           iam: { tls: { enabled: true } } # DIAL to iam
           task: { tls: { enabled: true } } # DIAL to task
           project: { tls: { enabled: true } } # DIAL to project
+          # DIAL to tag (tag S8). `false` until `platform` mints `tag-tls`: under the
+          # tag S8 contract (gateway#261), `true` with no `tag-tls` Secret exits the
+          # gateway at boot. Flip to `true` in the PR that mints the leaf.
+          tag: { tls: { enabled: false } }
           # THE CLIENT LEAF EACH CALLER PRESENTS ON ITS DIALS (ledger 770, ADR-0852).
           # `platform` issues `gateway-client-tls`, `iam-client-tls`, `task-client-tls`
           # and `project-client-tls`. This value and `iamDb`, `taskDb` and `projectDb`
