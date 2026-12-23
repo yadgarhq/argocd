@@ -440,5 +440,27 @@
       "task-db: schema source src/schema.rs changed outside the added migration(s)"
     ],
     "why": "Hand pin from 0.51.271 to 0.55.1, window PR A2 of the projects refactor (yaadgaar #1071 stage PX8, task #1081; yadgarhq/docs plans/projects-refactor-2026-12-22.md), prepared by an agent. It is not yet ruled: acceptance is Max's review, and the merge happens only in the cut-over window after runbook steps 5-8 (sync off, gateway paused at zero, cutover/task-db.sql run), right after A1, which dropped projectValidation.mode from the values. The verdict, on helm v3.18.4 and v4.3.0 (per-object digests agree), has 15 reasons. The render diff (96 objects at both pins, none added or removed) changes the image of 5 Deployments (gateway 0.17.0, project 0.6.0, project-db 0.11.0, task 0.8.49, task-db 0.12.0, each the GHCR tag digest of its version) and three non-image fields: (1) apps/Deployment//gateway env: the only env change is YADGAR_PROJECT_VALIDATION_MODE removed (rendered 'counting' at 0.51.271 after A1); gateway 0.17.0 no longer reads it (OQ2) and its chart refuses a values file that sets mode. (2) /ConfigMap//nats-config data.nats.conf: platform 0.2.32 (PX-P, Max confirmed 2026-12-22) lets the gateway NATS user publish yadgar.project.registry.changed (was deny '>') and adds it to the gateway's subscribe allow list beside the two iam subjects; nothing else in the authorization block moves. (3) apps/StatefulSet//nats annotations.checksum/config: the checksum of that same ConfigMap, so nats rolls to load it. E3: the nine gateway reasons are new call sites that reach existing env entry points, not new keys: wiring::validation calls OrgGrants::from_env (YADGAR_PROJECT_VALIDATION_ORG_GRANTS, rendered 'enforcing') and poll_from_env (YADGAR_PROJECT_REGISTRY_POLL_SECONDS, rendered 60); main::run's wiring/serve/from_env calls are the existing boot path re-entered by the new project routes; project_routes.rs create/rename/archive/unarchive/serve are the four new /project/* routes (PX6), which attest like whoami and read no new key. E3's own required-key check is green: every key 0.17.0 requires is rendered. E4: project-db migration 8 (project_owned_names: owner_key generated column, unique (owner_key, path), project_alias re-keyed) is multi-statement by design and was reviewed in PX2 (project-db v0.11.0); task-db migration 9 (task_project_is_id) is the id gate (PX3, task-db v0.12.0): it refuses to boot while any task, task_counter or task_write row still holds a name, which is why cutover/task-db.sql (runbook step 8) runs first; the schema.rs change outside the migration is that gate's read path. Platform 0.2.31 -> 0.2.32 moves with the pin (E1 platform: no rendered operator object changes). Rollback is the runbook's: before step 13 restore the step-6 dumps and revert A2 and A1; a revert alone does not work, because the older store binaries refuse migrations 8 and 9."
+  },
+  {
+    "target": "0.55.9",
+    "reasons": [
+      "dependency tag added to the parent Chart.yaml",
+      "dependency tag-db added to the parent Chart.yaml",
+      "object added: /Service//tag",
+      "object added: /Service//tag-db",
+      "object added: /ServiceAccount//tag",
+      "object added: /ServiceAccount//tag-db",
+      "object added: apps/Deployment//tag",
+      "object added: apps/Deployment//tag-db",
+      "object added: cert-manager.io/Certificate//tag-client-tls",
+      "object added: cert-manager.io/Certificate//tag-db-tls",
+      "object added: cert-manager.io/Certificate//tag-tls",
+      "object added: k8s.mariadb.com/MariaDB//tag-db-mariadb",
+      "object added: keda.sh/ScaledObject//tag",
+      "object added: keda.sh/ScaledObject//tag-db",
+      "object added: policy/PodDisruptionBudget//tag",
+      "object added: policy/PodDisruptionBudget//tag-db"
+    ],
+    "why": "Hand pin from 0.55.2 to 0.55.9 for tag P6 (yadgarhq/docs plans/the-tag-module.md; yaadgaar #1117, P6 of #716), prepared by an agent under Max's standing authorization of 2026-12-23 (ADR-1804: 'nothing gates on me'). Every reason is the expected effect of the two new parent dependencies tag 0.1.0 and tag-db 0.1.0 (yadgarhq/chart#126) and of platform 0.2.33's three new leaves (yadgarhq/platform#114): the dependencies themselves, their Deployment, Service, ServiceAccount, PodDisruptionBudget and ScaledObject each, tag-db's MariaDB CR (a NEW instance, nothing to adopt) and the three Certificates tag-db-tls, tag-tls and tag-client-tls. No existing object changes beyond the 3 image moves the classifier admits. This pin deploys the pair at the parent's K-8 expand defaults (TLS on, clientAuth off); the follow-up values PR states the live posture (required, own-leaf client CAs, tag-client-tls, network policies) because a values change cannot ride in a pin PR (pin_evidence step 1)."
   }
 ]
