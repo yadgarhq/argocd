@@ -65,7 +65,7 @@ from test_no_two_owners import REPOSITORY, parent_render, strict_load, tuples_of
 APPLICATION = REPOSITORY / "applications" / "yadgar.yaml"
 TABLE = Path(__file__).resolve().parent / "yadgar_render.sha256"
 EXAMPLE_URL = "https://raw.githubusercontent.com/yadgarhq/chart/v{revision}/example/application.yaml"
-EXPECTED_OBJECTS = 96
+EXPECTED_OBJECTS = 110
 
 # The two paths E3 excepts, and nothing else.
 EXCEPTED = (("spec", "syncPolicy"), ("spec", "source", "helm", "valuesObject"))
@@ -293,7 +293,7 @@ def test_every_issued_client_leaf_is_mounted_by_its_caller() -> None:
     expected = {("Deployment", name): leaf for name, leaf in CLIENT_LEAVES.items()} | {
         ("Job", name): leaf for name, leaf in JOB_CLIENT_LEAVES.items()
     }
-    assert issued == set(expected.values())
+    assert issued == set(expected.values()) | PENDING_CLIENT_LEAVES
     assert {caller: leaf for caller, leaf in expected.items() if leaf not in mounted.get(caller, set())} == {}
 
 
@@ -464,6 +464,18 @@ JOB_CLIENT_HOPS = {
 JOB_CLIENT_LEAVES = {
     "seeder": "seeder-client-tls",
 }
+# TAG P6, THE ONE PIN BETWEEN TWO PRs, AND NOTHING ELSE (yadgarhq/docs
+# plans/the-tag-module.md; yaadgaar #1117). Parent 0.55.9 adds `tag` and `tag-db`
+# at the parent's K-8 expand defaults: `tag` dials `tag-db` over TLS
+# (`TAG_DB_TLS_ENABLED` "1") and presents no leaf, because both servers default to
+# `clientAuth: "off"`. `platform` 0.2.33 already issues `tag-client-tls`. A values
+# change cannot ride in a pin PR (`pin_evidence.py` step 1), so the pin lands
+# first, and the values PR that follows states the live posture (`required`,
+# `tag-client-tls` mounted) and DELETES these two sets. They are not an
+# allowance: `test_the_tag_p6_pending_hop_still_presents_nothing` below reds the
+# moment the values land, so this cannot outlive that PR.
+PENDING_CLIENT_HOPS = {("Deployment", "tag", "TAG_DB")}
+PENDING_CLIENT_LEAVES = {"tag-client-tls"}
 # The env-name suffixes that mark a client hop, by NAME whatever the value.
 HOP_ENV_SUFFIXES = ("_TLS_ENABLED", "_TLS_CLIENT_CERT_FILE")
 # A CALLER DIALED EVERY HOP ABOVE IN CLEARTEXT UNTIL ITS HOP STEP (PB-3, ledger
@@ -578,7 +590,7 @@ def client_identity_failures(documents: list) -> dict[str, object]:
     certificates = {d["spec"]["secretName"]: d["spec"] for d in documents if d["kind"] == "Certificate"}
     workloads = {(d["kind"], d["metadata"]["name"]): d for d in documents if d["kind"] in ("Deployment", "Job")}
     failures: dict[str, object] = {}
-    for kind, name, prefix in sorted(rendered_client_hops(documents) - pinned_hops()):
+    for kind, name, prefix in sorted(rendered_client_hops(documents) - pinned_hops() - PENDING_CLIENT_HOPS):
         failures[f"{kind}/{name}/{prefix}: not in CLIENT_HOPS"] = env_value(
             documents, kind, name, f"{prefix}_TLS_ENABLED"
         )
@@ -764,7 +776,26 @@ def test_a_missing_caller_deployment_names_its_caller(rendered: list) -> None:
 
 
 def test_the_rendered_client_hops_are_exactly_the_pinned_hops(rendered: list) -> None:
-    assert rendered_client_hops(rendered) == pinned_hops()
+    assert rendered_client_hops(rendered) == pinned_hops() | PENDING_CLIENT_HOPS
+
+
+def test_the_tag_p6_pending_hop_still_presents_nothing(rendered: list) -> None:
+    """The tripwire for `PENDING_CLIENT_HOPS`: true only at the expand defaults.
+
+    `tag` dials `tag-db` over TLS, renders no client-certificate env and mounts
+    no `tag-client-tls`; both servers render `LISTEN_TLS_CLIENT_AUTH` "off". The
+    values PR changes every one of these, so this reds there and the two sets
+    go with it.
+    """
+    deployments = {d["metadata"]["name"]: d for d in rendered if d["kind"] == "Deployment"}
+    pod = deployments["tag"]["spec"]["template"]["spec"]
+    env = {e["name"]: e.get("value") for e in pod["containers"][0].get("env", [])}
+    assert env.get("TAG_DB_TLS_ENABLED") == "1"
+    assert not {name for name in env if name.startswith("TAG_DB_TLS_CLIENT_")}, sorted(env)
+    assert "tag-client-tls" not in {v["secret"]["secretName"] for v in pod.get("volumes", []) if "secret" in v}
+    for server in ("tag", "tag-db"):
+        server_env = {e["name"]: e.get("value") for e in deployments[server]["spec"]["template"]["spec"]["containers"][0].get("env", [])}
+        assert server_env.get("LISTEN_TLS_CLIENT_AUTH") == "off", server
 
 
 def test_a_cache_hop_flipped_to_cleartext_names_its_hop(rendered: list) -> None:
