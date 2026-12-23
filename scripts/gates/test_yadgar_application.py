@@ -450,7 +450,7 @@ def test_every_server_states_its_client_auth_and_stages_its_own_ca() -> None:
 # instead of going unpinned. No container in the render uses `envFrom`; one
 # that did could carry a hop this scan cannot see.
 CLIENT_HOPS = {
-    "gateway": ("TASK", "IAM", "PROJECT", "NATS", "VALKEY"),
+    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "NATS", "VALKEY"),
     "iam": ("IAM_DB", "NATS"),
     "task": ("TASK_DB",),
     "project": ("PROJECT_DB",),
@@ -486,7 +486,7 @@ LEAF_ISSUER = {"group": "cert-manager.io", "kind": "Issuer", "name": "yadgar-int
 # Each env half and the leaf key the volume must project to that file.
 LEAF_KEYS = {"CERT": "tls.crt", "KEY": "tls.key"}
 # The server leaf Secret whose `ca.crt` each hop's `<PREFIX>_TLS_CA_FILE` must
-# trust (ledger 1428). `iam`/`task`/`project` and their `-db`s are the
+# trust (ledger 1428). `iam`/`task`/`project`/`tag` and their `-db`s are the
 # `<server>-tls` Secret ADR-0883 stages as each server's own `clientCaSecret`;
 # `nats` and `valkey` are the chart's own `tls.caSecret` defaults, `nats-tls`
 # and `valkey-tls`. Before this map existed, `client_identity_failures` read
@@ -496,6 +496,7 @@ HOP_CA_SECRET = {
     "IAM": "iam-tls",
     "TASK": "task-tls",
     "PROJECT": "project-tls",
+    "TAG": "tag-tls",
     "IAM_DB": "iam-db-tls",
     "TASK_DB": "task-db-tls",
     "PROJECT_DB": "project-db-tls",
