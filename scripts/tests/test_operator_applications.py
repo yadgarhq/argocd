@@ -184,7 +184,7 @@ CHART_TAG_PATTERN = re.compile(r"v\d+\.\d+\.\d+")
 CHART_DIGEST_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
 PLATFORM_VERSION_PATTERN = re.compile(r"\d+\.\d+\.\d+")
 
-OPERATOR_KEYS = ("argoCd", "certManager", "envoyGateway", "keda", "mariadbOperator", "prometheus")
+OPERATOR_KEYS = ("argoCd", "certManager", "cloudnativePg", "envoyGateway", "keda", "mariadbOperator", "prometheus")
 
 # Every field of a platform-sourced Application's `spec.syncPolicy`, as deploy's
 # copy declared it with S0's two changes. The same for every operator.
@@ -351,6 +351,19 @@ PLATFORM_SOURCED: dict[str, dict] = {
         # ONE WAVE, NOT TWO (ledger 1212): the CRDs used to sync at -12 from
         # their own Application; within -10, Argo applies CRDs before the RBAC
         # and workload kinds this chart renders.
+        "annotations": {"argocd.argoproj.io/sync-wave": "-10"},
+    },
+    # MEMORY P10a (ADR-1638). New, not adopted from deploy: no values to carry,
+    # so `operators` alone. Its 11 CRDs come from the `cloudnative-pg` subchart,
+    # already `keep` upstream (ADR-0792), and two of them are over client-side
+    # apply's 262,144 B annotation limit, so `ServerSideApply=true` is required.
+    "cloudnative-pg": {
+        "toggle": "cloudnativePg",
+        "unchanged": {
+            "project": "default",
+            "destination": {"server": "https://kubernetes.default.svc", "namespace": "cnpg-system"},
+            "syncPolicy": PLATFORM_SYNC_POLICY,
+        },
         "annotations": {"argocd.argoproj.io/sync-wave": "-10"},
     },
 }
@@ -618,7 +631,7 @@ def test_no_spec_is_pinned_to_deploy_any_more() -> None:
     """
     print(f"[E3] {len(PINNED_SPECS)} spec(s) pinned to {SOURCE}; {len(PLATFORM_SOURCED)} platform-sourced")
     assert PINNED_SPECS == {}
-    assert set(ADOPTED) == {"cert-manager", "keda", "mariadb-operator", "envoy-gateway", "prometheus"}
+    assert set(ADOPTED) == {"cert-manager", "cloudnative-pg", "keda", "mariadb-operator", "envoy-gateway", "prometheus"}
 
 
 def test_every_platform_sourced_application_is_the_d4_shape() -> None:

@@ -363,11 +363,14 @@ def strict_json(text: str):
     return json.loads(text, object_pairs_hook=pairs)
 
 
-def platform_versions(files: dict[str, str | None], side: str) -> dict[str, str]:
+def platform_versions(files: dict[str, str | None], side: str, skip: tuple[str, ...] = ()) -> dict[str, str]:
     """`{path: platform version}` of one side: each operator Application's `targetRevision` (line regex and YAML
-    parse must agree, as `pin_of`) and `chart_pin.json`'s `platform_version`. A missing or unreadable file is refused."""
+    parse must agree, as `pin_of`) and `chart_pin.json`'s `platform_version`. A missing or unreadable file is refused,
+    except a path in `skip`: an operator Application the head adds (see `platform_move_of`)."""
     found: dict[str, str] = {}
     for path in PLATFORM_FILES:
+        if path in skip:
+            continue
         text = files.get(path)
         if text is None:
             raise Refused(f"the {side} has no {path}; a platform move moves all five operator Applications and {pb.CHART_PIN}")
@@ -400,7 +403,7 @@ def platform_versions(files: dict[str, str | None], side: str) -> dict[str, str]
 KNOWN_APPLICATIONS = tuple(
     f"applications/{name}.yaml"
     for name in (
-        "arc", "argocd", "cert-manager", "envoy-gateway", "estate-front", "estate-front-runner", "keda",
+        "arc", "argocd", "cert-manager", "cloudnative-pg", "envoy-gateway", "estate-front", "estate-front-runner", "keda",
         "mariadb-operator", "post-merge-verifier", "post-merge-verifier-runner", "prometheus", "tls", "yadgar",
     )
 )
@@ -482,7 +485,24 @@ def platform_move_of(base_files: dict[str, str | None], head_files: dict[str, st
     they are is no move. On each side the six must agree; a move of some but not all of them is refused, because
     the operators and `platform_version` move together or not at all.
     """
-    base, head = platform_versions(base_files, "base"), platform_versions(head_files, "head")
+    # AN ADDED OPERATOR APPLICATION IS NOT A MOVE (memory P10a, `cloudnative-pg`). A new entry in
+    # `pb.OPERATOR_APPLICATIONS` lands in the same pull request as its file, so the base has no such file. The base is
+    # read without it; the head still reads all six and must name one version, so the added file names the version
+    # the others already run. An addition beside a version move is refused: E1 would render the new Application at
+    # a base version it never ran at. `chart_pin.json` is never skipped.
+    added = tuple(
+        path for path in pb.OPERATOR_APPLICATIONS if base_files.get(path) is None and head_files.get(path) is not None
+    )
+    base, head = platform_versions(base_files, "base", skip=added), platform_versions(head_files, "head")
+    if added:
+        versions = set(head.values())
+        if len(versions) != 1 or set(base.values()) != versions:
+            raise Refused(
+                f"{', '.join(added)} added beside a platform move, or on another platform version: an operator "
+                f"Application is added at the platform version the others run ({', '.join(sorted(set(base.values())))}), "
+                "and a platform move is its own pull request"
+            )
+        return None
     if base == head:
         return None
     for side, versions in (("base", base), ("head", head)):

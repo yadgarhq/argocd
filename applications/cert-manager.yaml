@@ -85,6 +85,8 @@ spec:
         operators:
           certManager:
             create: true
+          cloudnativePg:
+            create: false
           argoCd:
             create: false
           envoyGateway:

@@ -1374,7 +1374,7 @@ def test_the_module_imports_without_pyyaml() -> None:
 
 # ── 8. a platform move (car C10): a pure version move of the five operator files ──
 
-OPERATORS = ("cert-manager", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
+OPERATORS = ("cert-manager", "cloudnative-pg", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
 PLATFORM, NEW_PLATFORM = "0.2.6", "0.2.7"
 OPERATOR = """\
 apiVersion: argoproj.io/v1alpha1

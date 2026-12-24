@@ -150,9 +150,9 @@ WRITER_TIMEOUT_SECONDS = 300
 # Bound on one `helm version --short` (yaadgaar 474 item 1): a local call with no network, so 30 s is generous.
 HELM_VERSION_TIMEOUT_SECONDS = 30
 MECHANICAL_FILES = (APPLICATION, CHART_PIN, TABLE)
-# THE FIVE PLATFORM-SOURCED APPLICATIONS (car C10). They move with `platform_version`, together, and only then.
+# THE SIX PLATFORM-SOURCED APPLICATIONS (car C10; `cloudnative-pg` since memory P10a). They move with `platform_version`, together, and only then.
 OPERATOR_APPLICATIONS = tuple(
-    f"applications/{name}.yaml" for name in ("cert-manager", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
+    f"applications/{name}.yaml" for name in ("cert-manager", "cloudnative-pg", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
 )
 
 

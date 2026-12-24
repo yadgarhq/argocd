@@ -246,7 +246,7 @@ PIN_FILES = frozenset({APPLICATION, CHART_PIN, TABLE})
 ACK_FILE = "scripts/pin_needs_human_ack.json"
 # A platform move also changes these five, each by its one `targetRevision` line (car C10), and no more.
 OPERATOR_FILES = tuple(
-    f"applications/{name}.yaml" for name in ("cert-manager", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
+    f"applications/{name}.yaml" for name in ("cert-manager", "cloudnative-pg", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
 )
 
 APPLICATION_NAME = "yadgar"
