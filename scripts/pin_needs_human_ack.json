@@ -462,5 +462,40 @@
       "object added: policy/PodDisruptionBudget//tag-db"
     ],
     "why": "Hand pin from 0.55.2 to 0.55.9 for tag P6 (yadgarhq/docs plans/the-tag-module.md; yaadgaar #1117, P6 of #716), prepared by an agent under Max's standing authorization of 2026-12-23 (ADR-1804: 'nothing gates on me'). Every reason is the expected effect of the two new parent dependencies tag 0.1.0 and tag-db 0.1.0 (yadgarhq/chart#126) and of platform 0.2.33's three new leaves (yadgarhq/platform#114): the dependencies themselves, their Deployment, Service, ServiceAccount, PodDisruptionBudget and ScaledObject each, tag-db's MariaDB CR (a NEW instance, nothing to adopt) and the three Certificates tag-db-tls, tag-tls and tag-client-tls. No existing object changes beyond the 3 image moves the classifier admits. This pin deploys the pair at the parent's K-8 expand defaults (TLS on, clientAuth off); the follow-up values PR states the live posture (required, own-leaf client CAs, tag-client-tls, network policies) because a values change cannot ride in a pin PR (pin_evidence step 1)."
+  },
+  {
+    "target": "0.57.0",
+    "reasons": [
+      "apps/Deployment//gateway: field spec.template.spec.containers[0].env changed; only a workload's container image may change",
+      "apps/Deployment//gateway: field spec.template.spec.containers[0].volumeMounts changed; only a workload's container image may change",
+      "apps/Deployment//gateway: field spec.template.spec.volumes changed; only a workload's container image may change",
+      "apps/Deployment//tag: field spec.template.spec.containers[0].env changed; only a workload's container image may change",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `env::var(n)` (src/boot/wiring/upstreams.rs, fn address)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `env_required(&format!(\"{prefix}_HOST\"))` (src/boot/wiring/upstreams.rs, fn address)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `env_required(&format!(\"{prefix}_PORT\"))` (src/boot/wiring/upstreams.rs, fn address)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via from_env: from_env()` (src/main.rs, fn run)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via serve: serve(state, watch_inputs, schedule)` (src/main.rs, fn run)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via wiring: wiring(&broker, &valkey_password, limiter.tls())` (src/main.rs, fn run)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via from_env: from_env(prefix)` (src/boot/wiring/upstreams.rs, fn transports)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via address: address(\"IAM\")` (src/boot/wiring/upstreams.rs, fn upstreams)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via address: address(\"PROJECT\")` (src/boot/wiring/upstreams.rs, fn upstreams)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via address: address(\"TAG\")` (src/boot/wiring/upstreams.rs, fn upstreams)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via address: address(\"TASK\")` (src/boot/wiring/upstreams.rs, fn upstreams)",
+      "gateway: an env read at a new call site whose key E3 cannot resolve: `via validation: validation(dialled.project)` (src/boot/wiring.rs, fn wiring)",
+      "tag: an env read at a new call site whose key E3 cannot resolve: `env::var(name)` (src/cache.rs, fn from_env)",
+      "tag: an env read at a new call site whose key E3 cannot resolve: `via from_lookup: from_lookup(&|name| std::env::var(name).ok())` (src/cache.rs, fn from_env)",
+      "tag: an env read at a new call site whose key E3 cannot resolve: `via from_lookup: from_lookup(ENV_PREFIX, lookup)` (src/cache.rs, fn from_lookup)",
+      "tag: an env read at a new call site whose key E3 cannot resolve: `via from_lookup: from_lookup(lookup)` (src/cache.rs, fn from_lookup)",
+      "tag: an env read at a new call site whose key E3 cannot resolve: `via from_env: from_env()` (src/main.rs, fn run)",
+      "tag: an env read at a new call site whose key E3 cannot resolve: `via from_env: from_env(TAG_DB)` (src/main.rs, fn run)",
+      "tag: a new call to shared-crate env entry point `CacheSettings::from_lookup` (x1); the keys it reads are not visible here",
+      "tag: a new call to shared-crate env entry point `Self::from_lookup` (x1); the keys it reads are not visible here",
+      "tag: a new call to shared-crate env entry point `ValkeyConfig::from_lookup` (x1); the keys it reads are not visible here",
+      "tag: a new call to shared-crate env entry point `cache::Config::from_env` (x1); the keys it reads are not visible here",
+      "tag: env tripwire `Fn(&str)` grew by 1; a reader shape E3 does not model may have been added",
+      "tag: env tripwire `std::env` grew by 1; a reader shape E3 does not model may have been added",
+      "tag: Cargo.toml carries [workspace], which can redirect a shared crate"
+    ],
+    "why": "Hand pin from 0.55.9 to 0.57.0, prepared by an agent under Max's standing yadgarhq full-autonomy authorization (ADR-1804: 'nothing gates on me'); clears auto-pin hold #296 (0.56.1) and takes the newer parent that gateway 0.18.0's bump released. Per reason: (1) apps/Deployment//tag env: tag 0.1.1 adds TAG_CACHE_ENABLED '0', TAG_CACHE_TTL_SECONDS, TAG_CACHE_MAX_ENTRY_BYTES and TAG_CACHE_TIMEOUT_MS; the cache is off by default, so tag reads no YADGAR_VALKEY_*/VALKEY_TLS_* key and behaviour is unchanged. (2) apps/Deployment//gateway env, volumeMounts, volumes: gateway 0.18.0 adds the fourth upstream, tag: TAG_HOST, TAG_PORT, TAG_REQUEST_TIMEOUT_SECONDS 30 (inside 14..59), TAG_TLS_ENABLED 1, TAG_TLS_CA_FILE from the tag-tls Secret's ca.crt mounted at /var/run/config/tag-ca, and the gateway's existing client leaf for TAG_TLS_CLIENT_*; tag already runs LISTEN_TLS_CLIENT_AUTH required (argocd#295). (3) gateway E3 unresolved call sites: gateway 0.18.0 moved boot wiring into src/boot/wiring/ and reads every hop through address(prefix)/UpstreamTls::from_env(prefix) with format!-built keys; I read v0.18.0's source and every <PREFIX>_HOST/_PORT/_REQUEST_TIMEOUT_SECONDS/_TLS_* key it reads for TASK, IAM, PROJECT and TAG is rendered, and no other new required literal is unrendered. (4) tag E3 unresolved call sites, shared-crate entry points and env tripwires: tag 0.1.1 (tag#10, S10) adds cache::Config::from_env, which reads TAG_CACHE_* through yadgar-cache CacheSettings::from_lookup (all four rendered) and, only when the cache is enabled, ValkeyConfig::from_lookup (YADGAR_VALKEY_ADDR, YADGAR_VALKEY_PASSWORD_FILE, VALKEY_TLS_*; not read while TAG_CACHE_ENABLED is '0'); the one new std::env reader and Fn(&str) lookup are that closure. (5) tag Cargo.toml [workspace]: its members are only '.' and tag's own 'contract' crate, and the manifest has no [patch], [replace] or [workspace.dependencies] table, so it redirects no yadgar-* crate. The hook side of the cache reads (yaadgaar #1122) is yadgarhq/actions#231."
   }
 ]
