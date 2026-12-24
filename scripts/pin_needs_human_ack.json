@@ -504,5 +504,27 @@
       "tag: Cargo.toml carries [workspace], which can redirect a shared crate"
     ],
     "why": "Hand pin from 0.57.0 to 0.57.7, prepared by an agent under Max's standing yadgarhq full-autonomy authorization (ADR-1804: 'nothing gates on me'); clears auto-pin hold #299 (0.57.4) and takes the newer parent 0.57.7, which carries 0.57.4's modules plus platform 0.2.34 (the CloudNativePG operator, memory P10a, yaadgaar #1134). Per reason: (1) tag Cargo.toml [workspace]: at tag v0.1.3 its members are only '.' and tag's own 'contract' crate (default-members the same), and neither manifest has a [patch], [replace] or [workspace.dependencies] table, so it redirects no yadgar-* crate. tag v0.1.1..v0.1.3 changes only Cargo.lock (minor/patch dependency bumps), .pre-commit-config.yaml (actions hooks v1.72.0) and a doc comment plus an ADR-0523-LIBRARY-WATCHED marker in src/rotate.rs; Cargo.toml is unchanged since the 0.57.0 ack."
+  },
+  {
+    "target": "0.58.0",
+    "reasons": [
+      "dependency memory added to the parent Chart.yaml",
+      "dependency memory-db added to the parent Chart.yaml",
+      "object added: /Service//memory",
+      "object added: /Service//memory-db",
+      "object added: /ServiceAccount//memory",
+      "object added: /ServiceAccount//memory-db",
+      "object added: apps/Deployment//memory",
+      "object added: apps/Deployment//memory-db",
+      "object added: cert-manager.io/Certificate//memory-client-tls",
+      "object added: cert-manager.io/Certificate//memory-db-tls",
+      "object added: cert-manager.io/Certificate//memory-tls",
+      "object added: keda.sh/ScaledObject//memory",
+      "object added: keda.sh/ScaledObject//memory-db",
+      "object added: policy/PodDisruptionBudget//memory",
+      "object added: policy/PodDisruptionBudget//memory-db",
+      "object added: postgresql.cnpg.io/Cluster//memory-db-pg"
+    ],
+    "why": "Hand pin from 0.57.7 to 0.58.0 for memory P8 (yadgarhq/docs plans/the-memory-module.md; yaadgaar #1150), prepared by an agent under Max's 2026-12-23 override for P8; supersedes automatic pin #302 (0.57.8) and clears auto-pin hold #303 (0.57.10), whose three reasons (the memory leaves) are among the sixteen here. Every reason is an addition: (1) the two dependencies memory 0.1.1 and memory-db 0.2.0 (chart#132, b947d5a); (2) their objects, a Deployment, Service, ServiceAccount, PodDisruptionBudget and ScaledObject each, at the parent's K-8 expand defaults (TLS on, clientAuth off, memory-client-tls presented on both of memory's dials, chart-default network policy off); (3) the CloudNativePG Cluster memory-db-pg (1 instance, 1Gi on the default class, upstream PostgreSQL 17.11 by digest), served by the cloudnative-pg 1.30.2 operator from argocd#301; memory-db 0.2.0 names it apart from its ServiceAccount, which CloudNativePG would otherwise adopt (memory-db#5); (4) platform 0.2.35's three leaves memory-tls, memory-db-tls and memory-client-tls (platform#118). No existing object changes beyond the gateway image (0.18.0 -> 0.18.2). Nothing calls memory yet: the gateway dial is M6. The values PR that follows states the live posture."
   }
 ]
