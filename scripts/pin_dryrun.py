@@ -319,6 +319,8 @@ READS: dict[tuple[str, str], tuple[str, bool]] = {
     ("keda.sh", "ScaledObject"): ("scaledobjects.keda.sh", True),
     ("networking.k8s.io", "NetworkPolicy"): ("networkpolicies.networking.k8s.io", True),
     ("policy", "PodDisruptionBudget"): ("poddisruptionbudgets.policy", True),
+    # memory P8 (parent 0.58.0): `memory-db`'s CloudNativePG `Cluster`.
+    ("postgresql.cnpg.io", "Cluster"): ("clusters.postgresql.cnpg.io", True),
 }
 # THE OPERATOR READ TABLE (car C10 part 2): the steady kinds of the five
 # operator Applications at platform 0.2.17 (158 objects with CRDs, 147 steady),

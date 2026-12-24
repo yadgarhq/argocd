@@ -287,6 +287,9 @@ API_VERSIONS = (
     "gateway.networking.k8s.io/v1",
     "gateway.envoyproxy.io/v1alpha1",
     "monitoring.coreos.com/v1",
+    # memory P8 (parent 0.58.0): `memory-db` renders a CloudNativePG `Cluster`
+    # and calls `fail` without this group when `database.create` is true.
+    "postgresql.cnpg.io/v1",
 )
 
 # CLUSTER-SCOPED KINDS, WRITTEN DOWN BECAUSE THERE IS NO CLUSTER TO ASK. A

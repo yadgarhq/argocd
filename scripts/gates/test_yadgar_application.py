@@ -65,7 +65,7 @@ from test_no_two_owners import REPOSITORY, parent_render, strict_load, tuples_of
 APPLICATION = REPOSITORY / "applications" / "yadgar.yaml"
 TABLE = Path(__file__).resolve().parent / "yadgar_render.sha256"
 EXAMPLE_URL = "https://raw.githubusercontent.com/yadgarhq/chart/v{revision}/example/application.yaml"
-EXPECTED_OBJECTS = 112
+EXPECTED_OBJECTS = 126
 
 # The two paths E3 excepts, and nothing else.
 EXCEPTED = (("spec", "syncPolicy"), ("spec", "source", "helm", "valuesObject"))
@@ -273,6 +273,9 @@ CLIENT_LEAVES = {
     "task": "task-client-tls",
     "project": "project-client-tls",
     "tag": "tag-client-tls",
+    # memory P8: parent 0.58.0 presents this leaf on both of memory's dials by
+    # default (`memory.memoryDb.tls.clientCertSecret`, `memory.tag.tls.clientCertSecret`).
+    "memory": "memory-client-tls",
 }
 
 
@@ -455,6 +458,7 @@ CLIENT_HOPS = {
     "task": ("TASK_DB",),
     "project": ("PROJECT_DB",),
     "tag": ("TAG_DB",),
+    "memory": ("MEMORY_DB", "TAG"),
 }
 # THE ONE CALLER THAT IS A JOB, NOT A DEPLOYMENT (plans/the-d35-seeder.md stage
 # 7). The seeder dials `project` once per Argo sync and presents
@@ -501,6 +505,7 @@ HOP_CA_SECRET = {
     "TASK_DB": "task-db-tls",
     "PROJECT_DB": "project-db-tls",
     "TAG_DB": "tag-db-tls",
+    "MEMORY_DB": "memory-db-tls",
     "NATS": "nats-tls",
     "VALKEY": "valkey-tls",
 }
