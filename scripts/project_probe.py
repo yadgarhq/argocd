@@ -203,6 +203,13 @@ COUNTING, ENFORCING = "counting", "enforcing"
 # `projectValidation` outside a comment fails the run closed; a `mode:` there
 # is named as removed, because gateway 0.17.0 refuses to render it.
 ORG_GRANTS_LINE = re.compile(r"projectValidation: \{ orgGrants: (counting|enforcing) \}")
+# memory P8: `memory-db` states its own `projectValidation` (ADR-1672), which is
+# memory-db's knob and not the gateway's. Its block is skipped by name: it opens
+# on a bare `memory-db:` key line and ends on the first non-blank, non-comment
+# line indented no deeper than that key, whatever that line holds. Every other
+# line still counts, so a second gateway-level line fails closed as before.
+OWN_SECTION_KEY = re.compile(r"( *)([A-Za-z0-9-]+):\s*")
+OWN_PROJECT_VALIDATION_SECTIONS = frozenset({"memory-db"})
 
 QUERY = f'{{__name__=~"{REFUSALS}|{SHADOW}|{LOADED}",namespace="yadgar",app="gateway"}}'
 
@@ -462,17 +469,30 @@ def declared_org_grants(application: Path) -> str:
     Standard library only, so an exact text match on the one line the render
     gate pins rather than a YAML parse. Raises `ProbeError` when the file cannot
     be read, or when any non-comment line mentions `projectValidation` in a form
-    `ORG_GRANTS_LINE` does not name, or when more than one does.
+    `ORG_GRANTS_LINE` does not name, or when more than one does. Lines inside an
+    `OWN_PROJECT_VALIDATION_SECTIONS` block are another chart's knob and skipped.
     """
     try:
         text = application.read_text()
     except OSError as e:
         raise ProbeError(f"cannot read the declared orgGrants from {application}: {e}") from e
-    found = [
-        line.strip()
-        for line in text.splitlines()
-        if "projectValidation" in line and not line.lstrip().startswith("#")
-    ]
+    found = []
+    skip_indent = None
+    for line in text.splitlines():
+        content = line.strip()
+        if not content or content.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if skip_indent is not None:
+            if indent > skip_indent:
+                continue
+            skip_indent = None
+        own = OWN_SECTION_KEY.fullmatch(line)
+        if own and own.group(2) in OWN_PROJECT_VALIDATION_SECTIONS:
+            skip_indent = len(own.group(1))
+            continue
+        if "projectValidation" in line:
+            found.append(content)
     matches = [ORG_GRANTS_LINE.fullmatch(line) for line in found]
     if len(found) > 1 or any(m is None for m in matches):
         removed = " (`mode` is removed at gateway 0.17.0)" if any("mode:" in line for line in found) else ""

@@ -474,11 +474,11 @@ spec:
         # `tag-db`. These are new servers with no running caller, so the
         # off → optional → required staging (ADR-0884) has nothing to protect.
         #
-        # `tag.networkPolicy.clients` is `[gateway]`, REPLACING the chart's
-        # `[gateway, task, memory, wiki, agent-prompt]`: the gateway is tag's only
-        # caller on this cluster (tag S8). `memory`, `wiki` and `agent-prompt` do not
-        # exist, and `task` does not call tag yet; each joins in the change that
-        # makes it a caller. `tag-db` admits `tag` alone, because no module but its
+        # `tag.networkPolicy.clients` is `[gateway, memory]`, REPLACING the chart's
+        # `[gateway, task, memory, wiki, agent-prompt]`: the gateway (tag S8) and
+        # `memory` (memory P8, `ResolveTags`) are tag's callers on this cluster.
+        # `wiki` and `agent-prompt` do not exist, and `task` does not call tag yet;
+        # each joins in the change that makes it a caller. `tag-db` admits `tag` alone, because no module but its
         # twin reaches a `-db` (ADR-0936, ADR-0938).
         tag:
           autoscaling: { enabled: true }
@@ -491,7 +491,7 @@ spec:
           networkPolicy:
             {
               enabled: true,
-              clients: [gateway],
+              clients: [gateway, memory],
               scrapeFrom: { namespace: observability },
             }
 
@@ -513,6 +513,64 @@ spec:
           # chart's empty class, so the cluster default (`standard` on kind) bound,
           # and mariadb-operator's `inmutable` webhook compares the whole value, so
           # adding the field now would be refused as a change (see `iam-db`).
+          database:
+            create: true
+
+        # ── THE MEMORY PAIR (memory P8, yadgarhq/docs plans/the-memory-module.md) ────
+        # The tag pair's shape. Parent 0.58.0 deployed both at its K-8 expand
+        # defaults (TLS on, `clientAuth: "off"`); this states the live posture.
+        # Both are born `required`: no caller has ever run (see the companion ADR
+        # to ADR-0884). ADR-0884's staged off → optional → required path covers
+        # hops that already carry traffic; its acceptance reads run at the M6
+        # gateway pin, when `memory` gets its first caller.
+        #
+        # `memory`'s client CA is its own leaf's `ca.crt`: the internal CA that
+        # also issues `gateway-client-tls`, the leaf the gateway presents
+        # (`gateway.clientCertificate.secret`) once it dials `memory` (M6). Until
+        # then nothing calls `memory`. `memory-db`'s client CA is its own leaf's
+        # `ca.crt`, which admits `memory-client-tls` (CN `memory-caller`), the leaf
+        # `memory` presents on both of its dials (parent default, restated here).
+        #
+        # `memory` admits the gateway alone (D80: it trusts the caller's Scope, which
+        # only the gateway attests). `memory-db` admits `memory` alone (ADR-0936,
+        # ADR-0938). `projectValidation`: `mode` is `enforcing` (the gateway always
+        # enforces name resolution since 0.17.0) and `orgGrants` matches the
+        # gateway's `enforcing` above, so the PROJECT read arm is on (ADR-1672,
+        # yaadgaar #1145). Move it with the gateway's.
+        #
+        # NO `className` on `memory-db`'s Cluster: it was created by parent 0.58.0
+        # with the chart's empty class, so the cluster default (`standard`) bound.
+        memory:
+          autoscaling: { enabled: true }
+          tls:
+            enabled: true
+            clientAuth: "required"
+            clientCaSecret: memory-tls
+            clientCaSecretKey: ca.crt
+          memoryDb:
+            { tls: { enabled: true, clientCertSecret: memory-client-tls } }
+          tag: { tls: { enabled: true, clientCertSecret: memory-client-tls } }
+          networkPolicy:
+            {
+              enabled: true,
+              clients: [gateway],
+              scrapeFrom: { namespace: observability },
+            }
+
+        memory-db:
+          autoscaling: { enabled: true }
+          tls:
+            enabled: true
+            clientAuth: "required"
+            clientCaSecret: memory-db-tls
+            clientCaSecretKey: ca.crt
+          networkPolicy:
+            {
+              enabled: true,
+              clients: [memory],
+              scrapeFrom: { namespace: observability },
+            }
+          projectValidation: { mode: "enforcing", orgGrants: "enforcing" }
           database:
             create: true
 

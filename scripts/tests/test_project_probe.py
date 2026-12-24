@@ -882,6 +882,50 @@ def test_the_org_grants_knob_is_read_from_its_own_line_and_defaults_to_counting(
     assert pp.declared_org_grants(REPOSITORY / "applications" / "yadgar.yaml") == pp.ENFORCING
 
 
+# memory P8: `memory-db` carries its own `projectValidation` block (ADR-1672),
+# which is memory-db's knob, not the gateway's. The probe reads the gateway's
+# line and skips that one block by name; a second line anywhere else still fails.
+MEMORY_DB_BLOCK = (
+    "        memory-db:\n"
+    "          autoscaling: { enabled: true }\n"
+    '          projectValidation: { mode: "enforcing", orgGrants: "enforcing" }\n'
+)
+
+
+def test_memory_dbs_own_project_validation_line_is_not_the_gateways() -> None:
+    gateway = "        gateway:\n          projectValidation: { orgGrants: counting }\n"
+    assert pp.declared_org_grants(Path(application(gateway + MEMORY_DB_BLOCK))) == pp.COUNTING
+    assert pp.declared_org_grants(Path(application(MEMORY_DB_BLOCK + gateway))) == pp.COUNTING
+    assert pp.declared_org_grants(Path(application("        gateway:\n" + MEMORY_DB_BLOCK))) == pp.COUNTING
+
+
+def test_a_second_project_validation_line_outside_memory_db_still_fails_closed() -> None:
+    text = (
+        "        gateway:\n          projectValidation: { orgGrants: enforcing }\n"
+        + MEMORY_DB_BLOCK
+        + "        tag:\n          projectValidation: { orgGrants: counting }\n"
+    )
+    with pytest.raises(pp.ProbeError):
+        pp.declared_org_grants(Path(application(text)))
+
+
+# The memory-db skip ends on ANY non-blank, non-comment line indented no deeper
+# than the `memory-db:` key itself, whatever its shape. Each case below is a
+# second `projectValidation` line after the block that must still fail closed.
+AFTER_MEMORY_DB = {
+    "a flow-style sibling key": "        foo: { a: 1 }\n          projectValidation: { orgGrants: counting }\n",
+    "a dedent to six spaces": "      spec:\n          projectValidation: { orgGrants: counting }\n",
+    "a sibling projectValidation line": "        projectValidation: {orgGrants: counting}\n",
+}
+
+
+@pytest.mark.parametrize("case", sorted(AFTER_MEMORY_DB))
+def test_a_line_after_the_memory_db_block_is_read_again(case) -> None:
+    text = "        gateway:\n          projectValidation: { orgGrants: enforcing }\n" + MEMORY_DB_BLOCK + AFTER_MEMORY_DB[case]
+    with pytest.raises(pp.ProbeError):
+        pp.declared_org_grants(Path(application(text)))
+
+
 BAD_LINES = {
     "the removed mode beside orgGrants": "          projectValidation: { mode: enforcing, orgGrants: enforcing }\n",
     "the removed mode alone": "          projectValidation: { mode: enforcing }\n",
