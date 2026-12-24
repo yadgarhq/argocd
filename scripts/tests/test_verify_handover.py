@@ -987,6 +987,9 @@ TRACKED_CUSTOM_RESOURCES = {
         "physicalbackups", "pointintimerecoveries", "restores", "sqljobs", "users",
     },
     "keda.sh": {"clustertriggerauthentications", "scaledjobs", "scaledobjects", "triggerauthentications"},
+    # CloudNativePG (argocd#301 tracks its CRDs; parent 0.58.0's `memory-db`
+    # renders a `Cluster`, memory P8). Only `clusters` has an instance today.
+    "postgresql.cnpg.io": {"clusters"},
 }
 REQUIRED |= {(group, plural) for group, plurals in TRACKED_CUSTOM_RESOURCES.items() for plural in plurals}
 # ARC's three per-job plurals (ledger 1219, with the runner Application).
