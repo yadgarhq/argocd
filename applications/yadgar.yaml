@@ -194,6 +194,12 @@ spec:
           # `tag` below serves TLS on it with `clientAuth: "required"`; the gateway
           # presents `gateway-client-tls` on this dial too.
           tag: { tls: { enabled: true } }
+          # DIAL to memory (memory M6, gateway#267; K-8 fixture, memory P8). `host`
+          # has no chart default from gateway 0.19.0 on, so it is stated here before
+          # the pin that carries it; the pinned gateway 0.18.2 accepts these keys and
+          # renders nothing from them. `memory` serves TLS on `memory-tls` with
+          # `clientAuth: "required"`, and the gateway presents `gateway-client-tls`.
+          memory: { host: memory, tls: { enabled: true, caSecret: memory-tls } }
           # THE CLIENT LEAF EACH CALLER PRESENTS ON ITS DIALS (ledger 770, ADR-0852).
           # `platform` issues `gateway-client-tls`, `iam-client-tls`, `task-client-tls`
           # and `project-client-tls`. This value and `iamDb`, `taskDb` and `projectDb`
