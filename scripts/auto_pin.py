@@ -191,7 +191,7 @@ APPLICATION = "applications/yadgar.yaml"
 PIN_FILES = ("applications/yadgar.yaml", "scripts/chart_pin.json", "scripts/gates/yadgar_render.sha256")
 # `pin_bump.OPERATOR_APPLICATIONS`: a platform move changes all five beside the three, or none (car C10).
 OPERATOR_APPLICATIONS = tuple(
-    f"applications/{name}.yaml" for name in ("cert-manager", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
+    f"applications/{name}.yaml" for name in ("cert-manager", "cloudnative-pg", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
 )
 
 BRANCH_PREFIX = "auto/pin-"

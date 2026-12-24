@@ -1513,6 +1513,36 @@ def test_a_missing_platform_file_is_refused() -> None:
         pe.platform_move_of(PLATFORM_BASE, files)
 
 
+def test_an_operator_application_added_with_no_platform_move_is_no_move() -> None:
+    """A new operator Application (memory P10a: `cloudnative-pg`) is absent on the base and present on the head at
+    the platform version the others already name. That is an addition, not a move, so nothing is judged."""
+    base = dict(PLATFORM_BASE)
+    base[pb.OPERATOR_APPLICATIONS[0]] = None
+    assert pe.platform_move_of(base, PLATFORM_BASE) is None
+
+
+def test_an_operator_application_added_beside_a_platform_move_is_refused() -> None:
+    base = dict(PLATFORM_BASE)
+    base[pb.OPERATOR_APPLICATIONS[0]] = None
+    with pytest.raises(pe.Refused, match="added"):
+        pe.platform_move_of(base, platform_moved())
+
+
+def test_an_operator_application_added_on_another_platform_version_is_refused() -> None:
+    base = dict(PLATFORM_BASE)
+    added = pb.OPERATOR_APPLICATIONS[0]
+    base[added] = None
+    with pytest.raises(pe.Refused):
+        pe.platform_move_of(base, platform_moved(only=(added,)))
+
+
+def test_platform_version_missing_on_the_base_is_still_refused() -> None:
+    base = dict(PLATFORM_BASE)
+    base[pb.CHART_PIN] = None
+    with pytest.raises(pe.Refused):
+        pe.platform_move_of(base, PLATFORM_BASE)
+
+
 def test_a_duplicate_operator_target_revision_is_refused() -> None:
     files = platform_moved()
     path = pb.OPERATOR_APPLICATIONS[1]
@@ -1758,7 +1788,7 @@ def test_the_repository_has_no_unknown_application() -> None:
 def test_known_applications_is_the_tree() -> None:
     on_disk = sorted(p.relative_to(REPOSITORY).as_posix() for p in (REPOSITORY / "applications").rglob("*") if p.is_file())
     assert sorted(pe.KNOWN_APPLICATIONS) == on_disk
-    assert len(pe.KNOWN_APPLICATIONS) == 13
+    assert len(pe.KNOWN_APPLICATIONS) == 14
     assert set(pb.OPERATOR_APPLICATIONS) <= set(pe.KNOWN_APPLICATIONS)
 
 

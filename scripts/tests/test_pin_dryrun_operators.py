@@ -263,8 +263,9 @@ def test_a_pure_platform_move_is_green_on_the_live_operators(platform_repo: Path
         f"spec.template.metadata.labels.{VERSION}", f"spec.template.metadata.labels.{CHART}",
         "spec.template.spec.containers[0].image",
     ]
-    # the yadgar Application's 7 steady objects plus 4 keda objects and the 4 other ConfigMaps
-    assert result["compared"] == 7 + 4 + 4
+    # the yadgar Application's 7 steady objects plus 4 keda objects and the 5 other ConfigMaps
+    # (cloudnative-pg's since memory P10a)
+    assert result["compared"] == 7 + 4 + 5
     assert not any("operator comparator" in p for p in result["problems"])
 
 

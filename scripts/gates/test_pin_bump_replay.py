@@ -80,13 +80,22 @@ def with_digest(chart_pin: bytes, version: str) -> bytes:
     return "".join(lines).encode()
 
 
+# THE OPERATOR APPLICATIONS EVERY REPLAYED MOVE RAN WITH. `cloudnative-pg` joined `pb.OPERATOR_APPLICATIONS` at
+# memory P10a (platform 0.2.34); no file of that name exists at any replayed commit, and the platforms those moves
+# rendered close `operators` to the six operators they declare. Each replay pins `pb.OPERATOR_APPLICATIONS` to these.
+HISTORIC_OPERATOR_APPLICATIONS = tuple(
+    f"applications/{name}.yaml" for name in ("cert-manager", "envoy-gateway", "keda", "mariadb-operator", "prometheus")
+)
+
+
 def seeded(sha: str, path: str) -> bytes:
     return with_digest(raw(sha, path), BASE_PINS[sha]) if path == pb.CHART_PIN else raw(sha, path)
 
 
 @pytest.mark.parametrize("pull_request", sorted(REPLAYS))
-def test_the_write_reproduces_the_hand_pin(tmp_path: Path, pull_request: str) -> None:
+def test_the_write_reproduces_the_hand_pin(tmp_path: Path, pull_request: str, monkeypatch: pytest.MonkeyPatch) -> None:
     base, target, merged = REPLAYS[pull_request]
+    monkeypatch.setattr(pb, "OPERATOR_APPLICATIONS", HISTORIC_OPERATOR_APPLICATIONS)
     # All eight pin files (car C10): no hand pin moved `platform`, so the five operator files must come out unchanged.
     paths = pb.pin_files(platform_moved=True)
     for path in paths:
@@ -191,10 +200,20 @@ ESTATE = sorted(
 )
 
 
-def test_the_live_0_2_14_to_0_2_17_move_carries_no_hold(tmp_path: Path) -> None:
+def test_the_live_0_2_14_to_0_2_17_move_carries_no_hold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gate = pb.gate("test_no_two_owners")
     for directory in ("applications", "manifests", "verifier", "install", "projects"):
         shutil.copytree(REPOSITORY / directory, tmp_path / directory)
+    # THE LIVE MOVE PREDATES CLOUDNATIVEPG (memory P10a, platform 0.2.34). Platform 0.2.14 and 0.2.17 close
+    # `operators` to the six operators they declare, so the replay takes `cloudnative-pg.yaml` out and the
+    # `cloudnativePg` key off the other five, and renders the five operator Applications that move ran with.
+    monkeypatch.setattr(pb, "OPERATOR_APPLICATIONS", HISTORIC_OPERATOR_APPLICATIONS)
+    (tmp_path / "applications" / "cloudnative-pg.yaml").unlink()
+    for relative in HISTORIC_OPERATOR_APPLICATIONS:
+        path = tmp_path / relative
+        text, block = path.read_text(), "          cloudnativePg:\n            create: false\n"
+        assert text.count(block) == 1, relative
+        path.write_text(text.replace(block, ""))
     helms = pb.discover_helms()
     yadgar = [d for d in gate.parent_render(REPOSITORY) if isinstance(d, dict)]
 

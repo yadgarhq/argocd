@@ -120,6 +120,8 @@ spec:
             create: false
           certManager:
             create: false
+          cloudnativePg:
+            create: false
           envoyGateway:
             create: false
           keda:

@@ -1,0 +1,83 @@
+# THE CLOUDNATIVEPG OPERATOR (memory P10a, ADR-1638). `memory-db` and `wiki-db`
+# run on PostgreSQL 17 or later, and this operator runs those clusters, next to
+# mariadb-operator. NEW, not adopted: no `deploy` copy ever existed, so there is
+# no live object to keep a uid for.
+#
+# THE SAME SHAPE AS THE FIVE OPERATOR APPLICATIONS BESIDE IT. `source` is
+# `yadgarhq`'s `platform` chart at `scripts/chart_pin.json`'s
+# `platform_version`, with `operators.cloudnativePg.create` true and every
+# other operator explicitly false. EACH OPERATOR KEY IS WRITTEN, NOT LEFT UNSET:
+# `platform` resolves an unset `operators.<op>.create` through
+# `operators.create`, so an unset key is a second place that decides what this
+# Application installs. No subchart values: the upstream defaults are the
+# development sizing for one operator Deployment.
+#
+# THE 11 CRDs COME FROM THE SUBCHART, NOT FROM `platform`'s VENDORED SET.
+# Upstream `cloudnative-pg` 0.29.2 marks every one `helm.sh/resource-policy:
+# keep`, so ADR-0792 permits no extracted copy (platform#117). They carry no
+# `argocd.argoproj.io/sync-options: Prune=false`; this Application has no
+# `automated.prune`, which is the same protection the other operators rely on.
+#
+# `syncPolicy` is S0's shape (ADR-0824): `automated.prune` omitted, `retry`
+# copied from the chart's own `example/operators-application.yaml`.
+# `scripts/tests/test_operator_applications.py` pins every field of it.
+#
+# THE OPERATOR IS CLUSTER INFRASTRUCTURE, so it lives in its own namespace,
+# `cnpg-system`, the upstream default; the PostgreSQL clusters it runs land in
+# `yadgar`. Cluster-wide (`config.clusterWide` true, the default), as
+# mariadb-operator is, so its admission webhooks validate every `Cluster`.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cloudnative-pg
+  namespace: argocd
+  annotations:
+    # With the other operators. Within one wave Argo applies the
+    # CustomResourceDefinitions before the RBAC, Deployment and webhook
+    # configurations this chart renders. The chart renders no helm hook.
+    argocd.argoproj.io/sync-wave: "-10"
+spec:
+  project: default
+  source:
+    # SCHEME-LESS `repoURL` WITH `chart:`, the same form as the chart's own
+    # `example/operators-application.yaml`.
+    repoURL: ghcr.io/yadgarhq/charts
+    chart: platform
+    targetRevision: 0.2.34
+    helm:
+      valuesObject:
+        operators:
+          cloudnativePg:
+            create: true
+          argoCd:
+            create: false
+          certManager:
+            create: false
+          envoyGateway:
+            create: false
+          keda:
+            create: false
+          mariadbOperator:
+            create: false
+          prometheus:
+            create: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: cnpg-system
+  syncPolicy:
+    automated:
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # SSA IS REQUIRED HERE, not only kept for field ownership. Measured
+      # 2026-12-24 as compact JSON: `poolers.postgresql.cnpg.io` is 351,938 B
+      # and `clusters.postgresql.cnpg.io` 277,534 B, both over the 262,144 B
+      # annotation limit that client-side apply's last-applied-configuration
+      # hits.
+      - ServerSideApply=true
+    retry:
+      limit: 6
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m

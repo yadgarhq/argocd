@@ -183,6 +183,11 @@ ATTEMPT_ALLOWANCE = {
     "cert-manager": (5 * 60 + 150, "bounded: startupapicheck --wait=1m x5 + pod backoff"),
     "keda": (2 * MEASURED_MARGIN, "measured, not bounded: no hook, sync 2 s"),
     "mariadb-operator": (1 * MEASURED_MARGIN, "measured, not bounded: no hook, sync 1 s"),
+    # NOT YET MEASURED FOR THIS APPLICATION (memory P10a): it has never synced.
+    # The row borrows keda's 2 s: the same `platform` chart with one operator on,
+    # no hook, one Deployment. Re-measure from `status.history` after the first
+    # sync.
+    "cloudnative-pg": (2 * MEASURED_MARGIN, "measured, not bounded: no hook, sync 2 s (keda's, same platform chart)"),
     "prometheus": (1 * MEASURED_MARGIN, "measured, not bounded: no hook, sync 1 s"),
     # gha-runner-scale-set-controller 0.14.2 templates no Job.
     "arc": (2 * MEASURED_MARGIN, "measured, not bounded: no hook, sync 2 s"),
@@ -350,6 +355,7 @@ def test_every_automated_application_is_read() -> None:
         [
             "arc",
             "cert-manager",
+            "cloudnative-pg",
             "envoy-gateway",
             "estate-front",
             "estate-front-runner",
