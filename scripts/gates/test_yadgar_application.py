@@ -65,7 +65,7 @@ from test_no_two_owners import REPOSITORY, parent_render, strict_load, tuples_of
 APPLICATION = REPOSITORY / "applications" / "yadgar.yaml"
 TABLE = Path(__file__).resolve().parent / "yadgar_render.sha256"
 EXAMPLE_URL = "https://raw.githubusercontent.com/yadgarhq/chart/v{revision}/example/application.yaml"
-EXPECTED_OBJECTS = 126
+EXPECTED_OBJECTS = 128
 
 # The two paths E3 excepts, and nothing else.
 EXCEPTED = (("spec", "syncPolicy"), ("spec", "source", "helm", "valuesObject"))
@@ -308,7 +308,7 @@ def test_every_issued_client_leaf_is_mounted_by_its_caller() -> None:
 # writes the issuing CA into every leaf it issues from one Issuer, so
 # `<server>-tls`'s `ca.crt` is the CA that issued the `*-client-tls` leaves
 # above. The CA root's own Secret holds the CA private key and is never named.
-SERVERS = ("iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db")
+SERVERS = ("iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory", "memory-db")
 CLIENT_CA_ENV = "LISTEN_TLS_CLIENT_CA_FILE"
 CLIENT_CA_ITEMS = [{"key": "ca.crt", "path": "ca.crt"}]
 
@@ -340,6 +340,9 @@ EXPECTED_CLIENT_AUTH = {server: "off" for server in SERVERS} | {
     # `required` with no off/optional staging.
     "tag-db": "required",
     "tag": "required",
+    # memory P8: the same, for the same reason.
+    "memory-db": "required",
+    "memory": "required",
 }
 
 
@@ -927,8 +930,12 @@ INGRESS_PEERS = {
     "project-db-ingress": (50051, {"project"}),
     # tag P6: the gateway is tag's one caller on this cluster; `tag-db` admits its
     # twin alone (ADR-0938).
-    "tag-ingress": (50052, {"gateway"}),
+    "tag-ingress": (50052, {"gateway", "memory"}),
     "tag-db-ingress": (50051, {"tag"}),
+    # memory P8: `memory` admits the gateway alone; `memory-db` its twin alone;
+    # `memory` joins tag's callers (`ResolveTags`).
+    "memory-ingress": (50052, {"gateway"}),
+    "memory-db-ingress": (50051, {"memory"}),
 }
 
 
