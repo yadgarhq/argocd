@@ -456,7 +456,7 @@ def test_every_server_states_its_client_auth_and_stages_its_own_ca() -> None:
 # instead of going unpinned. No container in the render uses `envFrom`; one
 # that did could carry a hop this scan cannot see.
 CLIENT_HOPS = {
-    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "NATS", "VALKEY"),
+    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "MEMORY", "NATS", "VALKEY"),
     "iam": ("IAM_DB", "NATS"),
     "task": ("TASK_DB",),
     "project": ("PROJECT_DB",),
@@ -504,6 +504,7 @@ HOP_CA_SECRET = {
     "TASK": "task-tls",
     "PROJECT": "project-tls",
     "TAG": "tag-tls",
+    "MEMORY": "memory-tls",
     "IAM_DB": "iam-db-tls",
     "TASK_DB": "task-db-tls",
     "PROJECT_DB": "project-db-tls",
