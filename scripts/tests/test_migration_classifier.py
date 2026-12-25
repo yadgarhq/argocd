@@ -15,7 +15,11 @@ One constructed case per arm:
   and a LIKE inside a CHECK; OR REPLACE, TEMPORARY, a SELECT anywhere, `LIKE
   t`, `(LIKE t)`, `(VALUES …)`, `(TABLE t)`, `(WITH …)` red; a name qualified by another database is red in every class;
 - class B: a non-unique CREATE INDEX green; UNIQUE, FULLTEXT, ALGORITHM and
-  LOCK red;
+  LOCK red; the PostgreSQL form `ON t USING <method> (cols) [WITH (...)]`
+  green for an allowlisted method (yaadgaar 1164), with memory-db v0.4.0's
+  bm25 migration; an unknown method, a method in the MySQL trailing slot, an
+  expression, an operator class, WHERE, INCLUDE, TABLESPACE, a non-literal
+  WITH value and a `#` comment red;
 - class C: ADD COLUMN nullable or NOT NULL DEFAULT <literal> green, every spec;
   NOT NULL without a default, a non-literal default, AUTO_INCREMENT, a
   generated column, an inline UNIQUE / CHECK / REFERENCES, ALGORITHM=, a type
@@ -284,6 +288,71 @@ def test_a_non_unique_create_index_is_class_b(sql: str) -> None:
 )
 def test_a_unique_or_optioned_index_is_red(sql: str) -> None:
     red(sql)
+
+
+# ── class B, the PostgreSQL form (yaadgaar 1164) ────────────────────────────
+
+
+@pytest.mark.parametrize("method", ["btree", "hash", "gin", "gist", "bm25", "hnsw", "BTREE", "Gin"])
+def test_the_postgresql_index_form_is_class_b_for_an_allowlisted_method(method: str) -> None:
+    assert green(f"CREATE INDEX ix ON t USING {method} (a, b DESC)") == "B"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX memory_bm25_english ON memory USING bm25 (content) WITH (text_config = 'english')", id="memory-db-3"),
+        pytest.param("CREATE INDEX IF NOT EXISTS ix ON t USING hnsw (e) WITH (m = 16, ef_construction = 64)", id="two-numbers"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = off)", id="off"),
+    ],
+)
+def test_the_postgresql_index_form_takes_a_with_clause_of_literals(sql: str) -> None:
+    assert green(sql) == "B"
+
+
+def test_the_real_memory_db_bm25_migration_is_class_b() -> None:
+    """memory-db v0.4.0 `src/schema.rs`, migration 3, as the module writes it (a `\\` line continuation)."""
+    expression = '"CREATE INDEX memory_bm25_english ON memory USING bm25 (content) \\\n              WITH (text_config = \'english\')"\n            .into()'
+    found = mc.classify(expression, module="memory-db", allowlist=())
+    assert found.admitted and found.statement_class == "B", found.reason
+    sql = "CREATE INDEX memory_bm25_english ON memory USING bm25 (content) WITH (text_config = 'english')"
+    assert found.sql == sql and found.checksum == hashlib.sha256(sql.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX ix ON t USING foo (a)", id="unknown-method"),
+        pytest.param("CREATE INDEX ix ON t USING (a)", id="no-method"),
+        pytest.param("CREATE INDEX ix ON t (a) USING GIN", id="mysql-slot-takes-btree-hash-only"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a(16))", id="expression-not-prefix"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops)", id="opclass"),
+        pytest.param("CREATE INDEX ix ON t USING btree ((a + 1))", id="expression"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) COMMENT 'x'", id="comment"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) USING BTREE", id="second-using"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WHERE a > 1", id="partial"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) INCLUDE (b)", id="include"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) TABLESPACE x", id="tablespace"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (f = g + 1)", id="with-expression"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (f = \"x\")", id="with-double-quoted"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (f = 1, f = 2)", id="with-twice"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH ()", id="with-empty"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (f = 1) WITH (g = 2)", id="two-with"),
+        pytest.param("CREATE INDEX CONCURRENTLY ix ON t USING btree (a)", id="concurrently"),
+        pytest.param("CREATE INDEX ON t USING btree (a)", id="nameless"),
+        pytest.param("CREATE INDEX ix ON ONLY t USING btree (a)", id="only"),
+        pytest.param("CREATE UNIQUE INDEX ix ON t USING btree (a)", id="unique"),
+        pytest.param("CREATE INDEX ix ON s.t USING btree (a)", id="qualified"),
+    ],
+)
+def test_the_postgresql_index_form_is_red_outside_its_grammar(sql: str) -> None:
+    red(sql)
+
+
+def test_a_hash_comment_in_the_postgresql_form_is_red() -> None:
+    """`#` starts a comment for MariaDB but is an operator to PostgreSQL: the server would read what this lexer
+    skips."""
+    assert "#" in red("CREATE INDEX ix ON t USING btree (a) # ;DROP TABLE t")
 
 
 # ── class C: ALTER TABLE ADD COLUMN ─────────────────────────────────────────

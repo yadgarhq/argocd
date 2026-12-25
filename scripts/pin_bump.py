@@ -83,7 +83,10 @@ with a reason per failure:
   `sql:`, which the store checksums, else by the block's text); no change
   to those files beyond each added migration fn (with its comment lines) and
   its list entry, or a new child file of `use` lines, comments and migration
-  fns with its `mod` line (the residual diff); and no `include_str!` in them.
+  fns with its `mod` line (the residual diff, which compares the parsed
+  `migrations()` list, not its layout: yaadgaar 1164); and no `include_str!`
+  in them. Class B includes PostgreSQL's `ON t USING <method> (cols)
+  [WITH (…)]` for an allowlisted method (yaadgaar 1164).
   A moved `yadgar-store` pin (its migrate.rs owns the ledger DDL, ADR-1092) is
   no reason since ADR-1780, store DDL included; E4 lists it as `moves`.
   Each admitted migration is recorded with the sha256 of its SQL, the store
@@ -2163,9 +2166,44 @@ def cut_first(files: dict[str, str], pattern: re.Pattern, whole_line: bool = Fal
     return False
 
 
+MIGRATIONS_FN = re.compile(r"\bfn\s+migrations\s*\(\s*\)[^{;]*\{", re.ASCII)
+LIST_ENTRY = re.compile(r"(?:\w+\s*::\s*)*\w+\s*\(\s*\)", re.ASCII)
+
+
+def canonical_migration_list(text: str) -> str:
+    """`text` with the `vec![…]` in `fn migrations()` rewritten as `vec![a(), b::c()]` (yaadgaar 1164).
+
+    A reflow of that list (one line to one entry per line, a trailing comma) is the same list of migration fns, so
+    the residual diff compares the parsed list, not its layout. Order, a dropped, renamed or repeated entry still
+    differ. FAIL CLOSED: a list holding anything but `path()` entries (a comment, a string, an argument, a macro) is
+    left as written, so any change to it stays a residual.
+    """
+    mask = code_mask(text)
+    if not (fn := MIGRATIONS_FN.search(mask)):
+        return text
+    body_stop = matching_brace(mask, fn.end() - 1)
+    if not (opening := re.compile(r"vec!\s*\[").search(mask, fn.end(), body_stop)):
+        return text
+    depth, stop = 0, None
+    for index in range(opening.end() - 1, body_stop):
+        depth += 1 if mask[index] == "[" else -1 if mask[index] == "]" else 0
+        if depth == 0:
+            stop = index
+            break
+    if stop is None or text[opening.end() : stop] != mask[opening.end() : stop]:
+        return text
+    entries = [entry.strip() for entry in text[opening.end() : stop].split(",")]
+    if len(entries) > 1 and entries[-1] == "":
+        entries.pop()
+    if not all(LIST_ENTRY.fullmatch(entry) for entry in entries):
+        return text
+    return text[: opening.start()] + "vec![" + ", ".join(re.sub(r"\s+", "", e) for e in entries) + "]" + text[stop + 1 :]
+
+
 def residual_reasons(module: str, old_source: dict, new_source: dict, added: list[int]) -> list[str]:
     """ADR-1099: the schema files at the new tag, less each added migration fn and its list entry (and a new child
-    file of only `use` lines, comments and migration fns, with its `mod` line), must be the old files."""
+    file of only `use` lines, comments and migration fns, with its `mod` line), must be the old files. Whitespace and
+    the layout of the `migrations()` list are not compared (`canonical_migration_list`, yaadgaar 1164)."""
     old_files, new_files = schema_sources(old_source), dict(schema_sources(new_source))
     sites = migration_sites(new_source)
     cuts: dict[str, list[tuple[str, int, int]]] = {}
@@ -2192,10 +2230,13 @@ def residual_reasons(module: str, old_source: dict, new_source: dict, added: lis
         if cut_first(parents, mod_line, whole_line=True):
             new_files.update(parents)
             children.append(path)
+    def normalised(text: str) -> str:
+        return " ".join(canonical_migration_list(text).split())
+
     return [
         f"{module}: schema source {path} changed outside the added migration(s)"
         for path in sorted(old_files.keys() | new_files.keys())
-        if path not in children and " ".join(old_files.get(path, "").split()) != " ".join(new_files.get(path, "").split())
+        if path not in children and normalised(old_files.get(path, "")) != normalised(new_files.get(path, ""))
     ]
 
 

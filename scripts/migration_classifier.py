@@ -19,9 +19,18 @@ A migration is admitted only when ALL of these hold:
 | Class | Statement |
 | --- | --- |
 | A | `CREATE TABLE [IF NOT EXISTS] t (…) [ENGINE=InnoDB] [CHARSET] [COLLATE] [COMMENT]`: no OR REPLACE, TEMPORARY, SELECT, LIKE, VALUES, TABLE, WITH |
-| B | `CREATE INDEX [IF NOT EXISTS] i ON t (cols) [USING …] [COMMENT '…']`: non-unique |
+| B | `CREATE INDEX [IF NOT EXISTS] i ON t (cols) [USING BTREE or HASH] [COMMENT '…']`, or PostgreSQL's `… ON t USING <method> (cols) [WITH (name = literal, …)]`: non-unique |
 | C | `ALTER TABLE t ADD COLUMN …[, ADD COLUMN …]`: each nullable or `NOT NULL DEFAULT <literal>` |
 | D | `INSERT [IGNORE] INTO t (cols) VALUES (literals)[, …]` whose (module, table, cols) is allowlisted |
+
+Class B's PostgreSQL form (yaadgaar 1164; memory-db is on PostgreSQL 17,
+ADR-1638) names its access method before the key parts: one of
+`INDEX_METHODS` (btree, hash, gin, gist, bm25, hnsw), any other red. Each key
+part is a bare column with ASC or DESC: an expression, an operator class and a
+prefix are red. Only `WITH (name = literal, …)` may follow, each name once,
+each value a single-quoted string, a number, TRUE, FALSE, ON or OFF; INCLUDE,
+WHERE, TABLESPACE and anything else are red. A `#` comment anywhere in such a
+statement is red: MariaDB's lexer skips it, PostgreSQL runs it as an operator.
 
 Class D (car 3) takes one value per column in every row, each a number, a
 SINGLE-quoted ASCII string (a double-quoted one is an identifier under
@@ -211,8 +220,9 @@ def _quoted(sql: str, start: int) -> tuple[str, int]:
     raise Red(f"unparseable: unterminated {quote} literal")
 
 
-def tokens(sql: str) -> list[Token]:
-    """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read."""
+def tokens(sql: str, comments: set[str] | None = None) -> list[Token]:
+    """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read.
+    `comments`, when given, collects `"#"` for a `#` comment: PostgreSQL reads `#` as an operator, not a comment."""
     found: list[Token] = []
     i = 0
     while i < len(sql):
@@ -223,6 +233,8 @@ def tokens(sql: str) -> list[Token]:
             stop = sql.find("\n", i)
             i = len(sql) if stop < 0 else stop
         elif char == "#":
+            if comments is not None:
+                comments.add("#")
             stop = sql.find("\n", i)
             i = len(sql) if stop < 0 else stop
         elif sql.startswith("/*", i):
@@ -250,10 +262,10 @@ def tokens(sql: str) -> list[Token]:
     return found
 
 
-def statements(sql: str) -> list[list[Token]]:
+def statements(sql: str, comments: set[str] | None = None) -> list[list[Token]]:
     """`sql`'s statements, split on `;` outside literals and comments; one trailing `;` ends the last one."""
     pieces: list[list[Token]] = [[]]
-    for token in tokens(sql):
+    for token in tokens(sql, comments):
         if token == Token("punct", ";"):
             pieces.append([])
         else:
@@ -267,8 +279,9 @@ def statements(sql: str) -> list[list[Token]]:
 
 
 class Cursor:
-    def __init__(self, items: list[Token]) -> None:
+    def __init__(self, items: list[Token], *, hash_comment: bool = False) -> None:
         self.items, self.at = items, 0
+        self.hash_comment = hash_comment  # the SQL held a `#` comment, which only MariaDB reads as one
 
     def peek(self, offset: int = 0) -> Token | None:
         index = self.at + offset
@@ -417,11 +430,19 @@ def _table_options(cursor: Cursor) -> None:
         cursor.name("character set or collation")
 
 
+# The PostgreSQL access methods class B admits (yaadgaar 1164): core btree, hash, gin and gist, ParadeDB/pg_textsearch
+# bm25 and pgvector hnsw. Any other method is red: a method is extension code the index build runs.
+INDEX_METHODS = ("BTREE", "HASH", "GIN", "GIST", "BM25", "HNSW")
+HASH_COMMENT = "a # comment in a PostgreSQL statement is not admitted (# is an operator to PostgreSQL, a comment to this lexer)"
+
+
 def _create_index(cursor: Cursor) -> str:
     cursor.accept("IF", "NOT", "EXISTS")
     cursor.name("index")
     cursor.expect("ON", why="unparseable: CREATE INDEX without ON")
     cursor.name("table")
+    if cursor.accept("USING"):
+        return _postgres_index(cursor)
     for part in _split_commas(cursor.group()):
         column = Cursor(part)
         column.name("column")
@@ -441,6 +462,44 @@ def _create_index(cursor: Cursor) -> str:
                 raise Red("unparseable: COMMENT without a single-quoted string (a double-quoted one is an identifier under ANSI_QUOTES)")
         else:
             raise Red(f"index option {cursor.take().value} is not admitted")
+    return "B"
+
+
+def _postgres_index(cursor: Cursor) -> str:
+    """The PostgreSQL form after `ON t USING`: `<method> (column [ASC|DESC], …) [WITH (name = literal, …)]` and
+    nothing else. No expression, operator class, prefix, INCLUDE, WHERE or TABLESPACE (yaadgaar 1164)."""
+    if cursor.hash_comment:
+        raise Red(HASH_COMMENT)
+    method = cursor.peek()
+    if method is None or method.kind != "word" or method.value not in INDEX_METHODS:
+        shown_method = "none" if method is None or method.kind == "punct" else method.value
+        raise Red(f"index access method {shown_method} is not admitted (ADR-1099 class B: {', '.join(m.lower() for m in INDEX_METHODS)})")
+    cursor.take()
+    for part in _split_commas(cursor.group()):
+        column = Cursor(part)
+        column.name("column")
+        column.accept("ASC") or column.accept("DESC")
+        if not column.done():
+            raise Red("an index key part other than a column is not admitted in the PostgreSQL form (no expression or operator class)")
+    if cursor.accept("WITH"):
+        seen: set[str] = set()
+        for part in _split_commas(cursor.group()):
+            parameter = Cursor(part)
+            name = parameter.name("storage parameter")
+            if name.lower() in seen:
+                raise Red(f"index storage parameter {name} given twice")
+            seen.add(name.lower())
+            if not parameter.punct("="):
+                raise Red(f"index storage parameter {name} without = <literal>")
+            value = parameter.peek()
+            if value is not None and value.is_word("ON", "OFF"):
+                parameter.take()
+            elif value is None or value.is_word("NULL") or not _literal(parameter):
+                raise Red(f"index storage parameter {name} takes a single-quoted string, a number, TRUE, FALSE, ON or OFF")
+            if not parameter.done():
+                raise Red(f"index storage parameter {name} takes one literal")
+    if not cursor.done():
+        raise Red(f"index option {cursor.take().value} is not admitted in the PostgreSQL form (only WITH (name = literal, …))")
     return "B"
 
 
@@ -591,14 +650,19 @@ def _insert(cursor: Cursor, module: str, allowlist: Sequence[SeedEntry], allowli
 
 
 def classify_statement(
-    items: list[Token], *, module: str, allowlist: Sequence[SeedEntry], allowlist_problem: str | None = None
+    items: list[Token],
+    *,
+    module: str,
+    allowlist: Sequence[SeedEntry],
+    allowlist_problem: str | None = None,
+    hash_comment: bool = False,
 ) -> str:
-    """The class of one statement; raises `Red` with the reason otherwise."""
-    return _classify_statement(items, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem)[0]
+    """The class of one statement; raises `Red` with the reason otherwise. `hash_comment`: its SQL held a `#` comment."""
+    return _classify_statement(items, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem, hash_comment=hash_comment)[0]
 
 
 def _classify_statement(
-    items: list[Token], *, module: str, allowlist: Sequence[SeedEntry], allowlist_problem: str | None
+    items: list[Token], *, module: str, allowlist: Sequence[SeedEntry], allowlist_problem: str | None, hash_comment: bool = False
 ) -> tuple[str, SeedEntry | None]:
     """`(class, the admitting seed entry for class D else None)`; raises `Red` with the reason otherwise."""
     entry = None
@@ -606,7 +670,7 @@ def _classify_statement(
         raise Red("unparseable: an empty statement")
     if not _balanced(items):
         raise Red("unparseable: unbalanced parentheses")
-    cursor = Cursor(items)
+    cursor = Cursor(items, hash_comment=hash_comment)
     if cursor.accept("CREATE", "TABLE"):
         found = _create_table(cursor)
     elif cursor.accept("CREATE", "INDEX"):
@@ -649,8 +713,9 @@ def classify(
             sql=sql, checksum=checksum, statements=found, statement_class=None, reason=reason if already_shown else shown(reason)
         )
 
+    comments: set[str] = set()
     try:
-        pieces = statements(sql)
+        pieces = statements(sql, comments)
     except Red as error:
         return red(str(error))
     if len(pieces) == 1 and not pieces[0]:
@@ -658,7 +723,9 @@ def classify(
     judged, entries = [], []
     for piece in pieces:
         try:
-            c, entry = _classify_statement(piece, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem)
+            c, entry = _classify_statement(
+                piece, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem, hash_comment="#" in comments
+            )
             judged.append(StatementVerdict(text=_text(piece), statement_class=c, reason=CLASSES[c]))
             entries.append(entry)
         except Red as error:
