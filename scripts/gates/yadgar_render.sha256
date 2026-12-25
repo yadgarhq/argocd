@@ -1,6 +1,6 @@
 # K3: sha256 of each object `applications/yadgar.yaml` renders, as canonical JSON.
 # Regenerate: python3 scripts/gates/test_yadgar_application.py --write
-targetRevision  0.60.0
+targetRevision  0.61.4
 2355fad035bd3696b4fc741ed21eba814d3f4941a75fa16fb16cc73d4a4f0696  /ConfigMap//audit
 d19a8a2ae018718b5fd1626dade2ec71e47cd2516e203491e319a02e4dab0968  /ConfigMap//gateway-knobs
 a4edab36c3a45ac499e29592f17dc655fc5709f2564f7e001527637c07d64203  /ConfigMap//nats-config
@@ -37,13 +37,13 @@ c0e197e038ddb56ee493c89d54a9f31a7a28989db10e6b62499af0d35298bc60  /ServiceAccoun
 edb82b5473dc6e2170e034831628de8b51bc03c3dbc474c487c285b8e25ee7bb  /ServiceAccount//task-db
 c2e62270f0ca4fe3b8276d6f12f96021dd691d53a31ad04fd285fe02679349e0  apps/Deployment//gateway
 272d375c5d1df09193aa82fb623d05c4a8aa2e95e900a83efd011adc4a021341  apps/Deployment//iam
-8a6b6cdbc1deacd7db4017c5c5e261103261b13b52fbaf122df6003da58c1324  apps/Deployment//iam-db
+6f4f420b9d124c61cb23a6461fc0b414244d5a8a6cc66e0b22e5c5e39e4d22a2  apps/Deployment//iam-db
 60a6676a686bf328cf65c9333bf7332a39e59e2e17e2a234eb52a800ec3ba42d  apps/Deployment//memory
-3d306b89e4de85356c79a406be821b5c3e7462c9267c09e5c39b7c16dce441f1  apps/Deployment//memory-db
+6ff0561be79946b48de7f25e376d141d4db422f6e7e5a6320ac00314453bb2b7  apps/Deployment//memory-db
 5f03ac60563e8a0577fa70e21513f2622640e6b6b60ef0c809acf9ee6a27413f  apps/Deployment//project
-bf348e5aeaa84d5b439b4ff17c1c84ff1027f1d6104c08dbb55654a8aadaeb03  apps/Deployment//project-db
+e7c32210916348d8fc5939406fabcdce15822020409d7d5da2c37e8230ff14d9  apps/Deployment//project-db
 5c76317732493c7ec1ddb72a5bf303b8ccbb60f269073aebba4e22f201d00cb3  apps/Deployment//tag
-439ef30dbe47c0b465189e3b404770be17a2817ab3e4d161acfd650516f40f99  apps/Deployment//tag-db
+3b1942f55b32c9947bbda50ac11327e72b25e678651b1f759509c5e425e69f3c  apps/Deployment//tag-db
 b65f91b265b48e452c373755e041b3ddfe039238cf9399418f8de9f46073dc91  apps/Deployment//task
 04b6b31de6e11d9975347b14f2cd7a1511f5accce866b1b3738b0259ca9d245e  apps/Deployment//task-db
 9ce974ab2ec1355f6db1207010f3ca0ce9e865452a7326abac5b05abf5aae5ab  apps/Deployment//valkey
@@ -122,7 +122,8 @@ f06ed3cd0c04fc9d71b1434ef7677dda440c2b2b5d4d66ae236de87caf2c6055  policy/PodDisr
 883033bb13d80494fd574eceae5fb0111e8996cd6b17c8092f4a7054d033bc8a  policy/PodDisruptionBudget//tag-db
 dca0cdaf9ea7f8c55f22691d840db5b23b6a346e20cab1245931b1724130b95f  policy/PodDisruptionBudget//task
 4b46faed886f12249946b7912e62fecf3de329b68b1f1d1d634fc27f80c4ddfd  policy/PodDisruptionBudget//task-db
-775873466197ed00647d76e2768dd17653fc8faf0c2f82f93cffb99692565ed5  postgresql.cnpg.io/Cluster//memory-db-pg
+8569b12f139b1d408fc13eee3083c21923f86cba74a287e23d2c685923cb4a38  postgresql.cnpg.io/Cluster//memory-db-pg
+ea60da08ee6577cdd29a943ec033bda0195bd6cb8a360eda41903263b91920fa  postgresql.cnpg.io/Database//memory-db-pg-memory
 53d6d84c61a217be0627eeadb6cee4862b92459b497702ac10b805f2bf028270  rbac.authorization.k8s.io/Role//bootstrap-secrets
 1f8a9d2e87b709ddb6a50fa5f27d3b975246af57bb22af863cf72848a08acc05  rbac.authorization.k8s.io/Role//envoy-gateway-probe
 61b43713929d338ba07451beaefb990a20d2fb9b0c879c265bef3c81e5c28b41  rbac.authorization.k8s.io/Role//preflight
