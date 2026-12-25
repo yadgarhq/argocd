@@ -1394,6 +1394,84 @@ def test_a_residual_change_beside_an_added_migration_is_red(edit) -> None:
     assert "iam-db: schema source src/schema.rs changed outside the added migration(s)" in reasons, reasons
 
 
+def test_a_reflowed_migrations_list_alone_is_no_residual_diff() -> None:
+    """yaadgaar 1164: `vec![a(), b()]` reflowed to one entry per line with a trailing comma, while one entry is added,
+    is the same list of migration fns. The parsed list is compared, never the raw text."""
+    old = tree("e4-old")
+    new = multi_line(tree("e4-old"), ["user()", "policy::setting()", "audit()"], DOCUMENTED_FN)
+    found = pb.migration_evidence("iam-db", old, new)
+    assert found["reasons"] == [] and [m["version"] for m in found["admitted"]] == [7], found
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        pytest.param(["policy::setting()", "user()", "audit()"], id="reordered"),
+        pytest.param(["user()", "audit()"], id="dropped"),
+        pytest.param(["user()", "policy::setting()", "audit()", "audit()"], id="listed-twice"),
+        pytest.param(["user()", "policy::other()", "audit()"], id="renamed"),
+        pytest.param(["user() /* x */", "policy::setting()", "audit()"], id="comment-in-list"),
+    ],
+)
+def test_a_reflowed_list_that_changes_the_old_entries_is_still_a_residual(entries: list[str]) -> None:
+    new = multi_line(tree("e4-old"), entries, DOCUMENTED_FN)
+    reasons = pb.migration_audit("iam-db", tree("e4-old"), new)
+    assert "iam-db: schema source src/schema.rs changed outside the added migration(s)" in reasons, reasons
+
+
+def listed(entries: str) -> str:
+    return "pub fn migrations() -> Vec<Migration> {\n    vec![" + entries + "]\n}\n"
+
+
+def test_the_canonical_list_drops_layout_only() -> None:
+    assert pb.canonical_migration_list(listed("\n  a(),\n  b :: c( ),\n")) == listed("a(), b::c()")
+
+
+def test_the_canonical_list_leaves_an_entry_that_is_not_a_call_as_written() -> None:
+    """P1: `a b()` is not one path, so the list is not rewritten and never meets `ab()`."""
+    spaced = listed("a b(), c()")
+    assert pb.canonical_migration_list(spaced) == spaced
+    assert pb.canonical_migration_list(spaced) != pb.canonical_migration_list(listed("ab(), c()"))
+
+
+@pytest.mark.parametrize("entries", ["a() /* x */, b()", "a(), // x\n b()", 'a("x"), b()', "a(1), b()", "m!(), b()"])
+def test_the_canonical_list_leaves_a_list_with_a_comment_string_argument_or_macro_as_written(entries: str) -> None:
+    """P2: fail closed; such a list is compared as written."""
+    assert pb.canonical_migration_list(listed(entries)) == listed(entries)
+
+
+MEMORY_DB_OLD, MEMORY_DB_NEW = "e4-memory-db-v0.3.0", "e4-memory-db-v0.4.0"
+
+
+def test_the_real_memory_db_v0_3_0_to_v0_4_0_schema_diff_is_green() -> None:
+    """yaadgaar 1164, the pin that held auto-pin (argocd#316, hand pin #317). The fixtures are memory-db's
+    `src/schema.rs` at tags v0.3.0 and v0.4.0, byte for byte (`gh api repos/yadgarhq/memory-db/contents/src/schema.rs
+    ?ref=<tag>`; the compare v0.3.0...v0.4.0 touches no other schema file). The list reflows to one entry per line
+    and migration 3 is a PostgreSQL `CREATE INDEX … USING bm25 (…) WITH (…)`."""
+    found = pb.migration_evidence("memory-db", tree(MEMORY_DB_OLD), tree(MEMORY_DB_NEW))
+    assert found["status"] == "green" and found["reasons"] == [], found["reasons"]
+    sql = "CREATE INDEX memory_bm25_english ON memory USING bm25 (content) WITH (text_config = 'english')"
+    assert found["admitted"] == [
+        {"version": 3, "name": "memory_bm25_english", "checksum": hashlib.sha256(sql.encode()).hexdigest(), "statement_class": "B"}
+    ]
+    assert found["forward_only"] == [3]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        pytest.param(lambda t: t + "\nconst EXTRA: &str = \"x\";\n", id="new-const"),
+        pytest.param(lambda t: t.replace("fn memory_write_claim()", "fn memory_write_claim_v2()", 1), id="renamed-old-fn"),
+        pytest.param(lambda t: t.replace("pub fn migrations()", "pub fn migrations_renamed()"), id="renamed-list-fn"),
+    ],
+)
+def test_a_genuine_edit_beside_the_real_memory_db_diff_is_still_a_residual(edit) -> None:
+    new = tree(MEMORY_DB_NEW)
+    new["src/schema.rs"] = edit(new["src/schema.rs"])
+    reasons = pb.migration_audit("memory-db", tree(MEMORY_DB_OLD), new)
+    assert "memory-db: schema source src/schema.rs changed outside the added migration(s)" in reasons, reasons
+
+
 TEAM_RS = """//! Migrations 7 and 8, for teams.
 
 use yadgar_store::migrate::Migration;

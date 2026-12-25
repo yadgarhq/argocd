@@ -19,9 +19,29 @@ A migration is admitted only when ALL of these hold:
 | Class | Statement |
 | --- | --- |
 | A | `CREATE TABLE [IF NOT EXISTS] t (…) [ENGINE=InnoDB] [CHARSET] [COLLATE] [COMMENT]`: no OR REPLACE, TEMPORARY, SELECT, LIKE, VALUES, TABLE, WITH |
-| B | `CREATE INDEX [IF NOT EXISTS] i ON t (cols) [USING …] [COMMENT '…']`: non-unique |
+| B | `CREATE INDEX [IF NOT EXISTS] i ON t (cols) [USING BTREE or HASH] [COMMENT '…']`, or PostgreSQL's `… ON t USING <method> (cols) [WITH (name = literal, …)]`: non-unique |
 | C | `ALTER TABLE t ADD COLUMN …[, ADD COLUMN …]`: each nullable or `NOT NULL DEFAULT <literal>` |
 | D | `INSERT [IGNORE] INTO t (cols) VALUES (literals)[, …]` whose (module, table, cols) is allowlisted |
+
+Class B's PostgreSQL form (yaadgaar 1164; memory-db is on PostgreSQL 17,
+ADR-1638) names its access method before the key parts: one of
+`INDEX_METHODS` (btree, hash, gin, gist, bm25, hnsw), any other red. Each key
+part is a bare column with ASC or DESC: an expression, an operator class and a
+prefix are red, and so is an unquoted PostgreSQL reserved word (`PG_RESERVED`:
+CONCURRENTLY, CURRENT_USER, …) as the index, table or column name. Only
+`WITH (name = literal, …)` may follow, each name once, each value a
+single-quoted string, a number, TRUE, FALSE, ON or OFF; INCLUDE, WHERE,
+TABLESPACE and anything else are red.
+
+TEXT POSTGRESQL SPLITS OTHERWISE is red in every class, for every module
+(`LEXER_SPLITS`, reviews of argocd#318). Five split points are refused: a `#`
+comment, a `/*` nested in a comment (an overlapping `/*/*/` included), a `--`
+with no space after it, a carriage return inside a `--` comment and a `$`
+outside a literal. Each hides from one server text the other runs, so a second
+statement could pass as one. The list is the split points known so far, not a
+proof that there are no others: this lexer does not model PostgreSQL's, and any
+other PostgreSQL-only syntax is refused by the positive grammar or fails at
+parse.
 
 Class D (car 3) takes one value per column in every row, each a number, a
 SINGLE-quoted ASCII string (a double-quoted one is an identifier under
@@ -211,8 +231,24 @@ def _quoted(sql: str, start: int) -> tuple[str, int]:
     raise Red(f"unparseable: unterminated {quote} literal")
 
 
+# TEXT POSTGRESQL SPLITS OTHERWISE (reviews of argocd#318). This lexer is MariaDB's, and memory-db runs PostgreSQL
+# 17 (ADR-1638). Each construct below hides text from one server that the other runs, so a second statement can sit
+# where this lexer reads a comment or a string. MariaDB needs none of them in a migration, so each is red for every
+# class and every module. These are the split points known so far, not a complete list: anything else PostgreSQL
+# lexes differently is refused by the positive grammar or fails at parse.
+LEXER_SPLITS = {
+    "#": "a # comment is not admitted (MariaDB skips it, PostgreSQL reads # as an operator and runs the rest)",
+    "/*": "a nested /* inside a comment is not admitted (PostgreSQL nests block comments, MariaDB ends at the first */)",
+    "--": "-- with no space after it is not admitted (a comment to PostgreSQL, two minus signs to MariaDB)",
+    "\r": "a carriage return inside a -- comment is not admitted (PostgreSQL ends the comment there, MariaDB at the line feed)",
+    "$": "a $ outside a literal is not admitted (PostgreSQL reads $$ … $$ as a string, MariaDB as an identifier)",
+}
+
+
 def tokens(sql: str) -> list[Token]:
-    """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read."""
+    """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read, and on
+    the text PostgreSQL is known to split differently (`LEXER_SPLITS`): a `#` comment, a nested `/*`, a `--` with no
+    space after it, a carriage return inside a `--` comment, and a `$` outside a literal."""
     found: list[Token] = []
     i = 0
     while i < len(sql):
@@ -221,16 +257,23 @@ def tokens(sql: str) -> list[Token]:
             i += 1
         elif sql.startswith("--", i) and (i + 2 == len(sql) or sql[i + 2] == " " or ord(sql[i + 2]) < 32):
             stop = sql.find("\n", i)
-            i = len(sql) if stop < 0 else stop
+            stop = len(sql) if stop < 0 else stop
+            if "\r" in sql[i:stop]:
+                raise Red(LEXER_SPLITS["\r"])
+            i = stop
+        elif sql.startswith("--", i):
+            raise Red(LEXER_SPLITS["--"])
         elif char == "#":
-            stop = sql.find("\n", i)
-            i = len(sql) if stop < 0 else stop
+            raise Red(LEXER_SPLITS["#"])
         elif sql.startswith("/*", i):
             if sql.startswith("/*!", i) or sql.startswith("/*M!", i):
                 raise Red("executable comment (/*! */): the server runs what a comment hides")
             stop = sql.find("*/", i + 2)
             if stop < 0:
                 raise Red("unparseable: unterminated /* comment")
+            # Up to and including the `*` of the closing `*/`: in `/*/*/` PostgreSQL reads that `*` as a nested `/*`.
+            if "/*" in sql[i + 2 : stop + 1]:
+                raise Red(LEXER_SPLITS["/*"])
             i = stop + 2
         elif char in "'\"`":
             value, stop = _quoted(sql, i)
@@ -240,6 +283,8 @@ def tokens(sql: str) -> list[Token]:
             found.append(Token("number", match.group(), match.group()))
             i = match.end()
         elif match := WORD.match(sql, i):
+            if "$" in match.group():
+                raise Red(LEXER_SPLITS["$"])
             found.append(Token("word", match.group().upper(), match.group()))
             i = match.end()
         elif char in PUNCT:
@@ -417,11 +462,45 @@ def _table_options(cursor: Cursor) -> None:
         cursor.name("character set or collation")
 
 
+# The PostgreSQL access methods class B admits (yaadgaar 1164): core btree, hash, gin and gist, ParadeDB/pg_textsearch
+# bm25 and pgvector hnsw. Any other method is red: a method is extension code the index build runs.
+INDEX_METHODS = ("BTREE", "HASH", "GIN", "GIST", "BM25", "HNSW")
+
+
+# PostgreSQL 17's reserved key words, both categories (`kwlist.h`: RESERVED_KEYWORD and TYPE_FUNC_NAME_KEYWORD).
+# Unquoted, none is a name to PostgreSQL: `CREATE INDEX CONCURRENTLY ON t USING btree (a)` reads CONCURRENTLY as the
+# option, and `USING btree (current_user)` is an expression, the SQL-value function, never a column. A double-quoted
+# name is an identifier. THE CHECK COVERS THE POSTGRESQL `USING` FORM ONLY: the MariaDB form without USING
+# (`CREATE INDEX concurrently ON t (a)`) is not checked, and on a PostgreSQL module it fails closed at boot.
+PG_RESERVED = frozenset(
+    "ALL ANALYSE ANALYZE AND ANY ARRAY AS ASC ASYMMETRIC BOTH CASE CAST CHECK COLLATE COLUMN CONSTRAINT CREATE "
+    "CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEFAULT DEFERRABLE DESC "
+    "DISTINCT DO ELSE END EXCEPT FALSE FETCH FOR FOREIGN FROM GRANT GROUP HAVING IN INITIALLY INTERSECT INTO LATERAL "
+    "LEADING LIMIT LOCALTIME LOCALTIMESTAMP NOT NULL OFFSET ON ONLY OR ORDER PLACING PRIMARY REFERENCES RETURNING "
+    "SELECT SESSION_USER SOME SYMMETRIC SYSTEM_USER TABLE THEN TO TRAILING TRUE UNION UNIQUE USER USING VARIADIC WHEN "
+    "WHERE WINDOW WITH "
+    "AUTHORIZATION BINARY COLLATION CONCURRENTLY CROSS CURRENT_SCHEMA FREEZE FULL ILIKE INNER IS ISNULL JOIN LEFT "
+    "LIKE NATURAL NOTNULL OUTER OVERLAPS RIGHT SIMILAR TABLESAMPLE VERBOSE".split()
+)
+
+
+def _not_reserved(token: Token | None, what: str) -> None:
+    """Red when `token` is an unquoted PostgreSQL reserved word used as a `what` name."""
+    if token is not None and token.kind == "word" and token.value in PG_RESERVED:
+        raise Red(f"{token.value} is a PostgreSQL reserved word, not usable as the {what} name in the PostgreSQL form")
+
+
 def _create_index(cursor: Cursor) -> str:
     cursor.accept("IF", "NOT", "EXISTS")
+    index = cursor.peek()
     cursor.name("index")
     cursor.expect("ON", why="unparseable: CREATE INDEX without ON")
+    table = cursor.peek()
     cursor.name("table")
+    if cursor.accept("USING"):
+        _not_reserved(index, "index")
+        _not_reserved(table, "table")
+        return _postgres_index(cursor)
     for part in _split_commas(cursor.group()):
         column = Cursor(part)
         column.name("column")
@@ -441,6 +520,43 @@ def _create_index(cursor: Cursor) -> str:
                 raise Red("unparseable: COMMENT without a single-quoted string (a double-quoted one is an identifier under ANSI_QUOTES)")
         else:
             raise Red(f"index option {cursor.take().value} is not admitted")
+    return "B"
+
+
+def _postgres_index(cursor: Cursor) -> str:
+    """The PostgreSQL form after `ON t USING`: `<method> (column [ASC|DESC], …) [WITH (name = literal, …)]` and
+    nothing else. No expression, operator class, prefix, INCLUDE, WHERE or TABLESPACE (yaadgaar 1164)."""
+    method = cursor.peek()
+    if method is None or method.kind != "word" or method.value not in INDEX_METHODS:
+        shown_method = "none" if method is None or method.kind == "punct" else method.value
+        raise Red(f"index access method {shown_method} is not admitted (ADR-1099 class B: {', '.join(m.lower() for m in INDEX_METHODS)})")
+    cursor.take()
+    for part in _split_commas(cursor.group()):
+        column = Cursor(part)
+        _not_reserved(column.peek(), "column")
+        column.name("column")
+        column.accept("ASC") or column.accept("DESC")
+        if not column.done():
+            raise Red("an index key part other than a column is not admitted in the PostgreSQL form (no expression or operator class)")
+    if cursor.accept("WITH"):
+        seen: set[str] = set()
+        for part in _split_commas(cursor.group()):
+            parameter = Cursor(part)
+            name = parameter.name("storage parameter")
+            if name.lower() in seen:
+                raise Red(f"index storage parameter {name} given twice")
+            seen.add(name.lower())
+            if not parameter.punct("="):
+                raise Red(f"index storage parameter {name} without = <literal>")
+            value = parameter.peek()
+            if value is not None and value.is_word("ON", "OFF"):
+                parameter.take()
+            elif value is None or value.is_word("NULL") or not _literal(parameter):
+                raise Red(f"index storage parameter {name} takes a single-quoted string, a number, TRUE, FALSE, ON or OFF")
+            if not parameter.done():
+                raise Red(f"index storage parameter {name} takes one literal")
+    if not cursor.done():
+        raise Red(f"index option {cursor.take().value} is not admitted in the PostgreSQL form (only WITH (name = literal, …))")
     return "B"
 
 
