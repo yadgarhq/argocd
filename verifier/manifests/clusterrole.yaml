@@ -148,7 +148,8 @@ rules:
     verbs: [get, list, watch]
   # CloudNativePG: `cloudnative-pg` tracks its CRDs (argocd#301), and parent
   # 0.58.0's `memory-db` renders a `Cluster` (memory P8). `collect` lists the
-  # instances of every tracked CRD, so `clusters` must be readable.
+  # instances of every tracked CRD, so `clusters` must be readable. `databases`
+  # lands before the pin that renders `memory-db`'s `Database` (memory M24).
   - apiGroups: [postgresql.cnpg.io]
-    resources: [clusters]
+    resources: [clusters, databases]
     verbs: [get, list, watch]
