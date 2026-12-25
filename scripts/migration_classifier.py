@@ -34,9 +34,14 @@ single-quoted string, a number, TRUE, FALSE, ON or OFF; INCLUDE, WHERE,
 TABLESPACE and anything else are red.
 
 TEXT POSTGRESQL SPLITS OTHERWISE is red in every class, for every module
-(`LEXER_SPLITS`, review of argocd#318): a `#` comment, a `/*` nested in a
-comment, a `--` with no space after it and a `$` outside a literal. Each hides
-from one server text the other runs, so a second statement could pass as one.
+(`LEXER_SPLITS`, reviews of argocd#318). Five split points are refused: a `#`
+comment, a `/*` nested in a comment (an overlapping `/*/*/` included), a `--`
+with no space after it, a carriage return inside a `--` comment and a `$`
+outside a literal. Each hides from one server text the other runs, so a second
+statement could pass as one. The list is the split points known so far, not a
+proof that there are no others: this lexer does not model PostgreSQL's, and any
+other PostgreSQL-only syntax is refused by the positive grammar or fails at
+parse.
 
 Class D (car 3) takes one value per column in every row, each a number, a
 SINGLE-quoted ASCII string (a double-quoted one is an identifier under
@@ -226,22 +231,24 @@ def _quoted(sql: str, start: int) -> tuple[str, int]:
     raise Red(f"unparseable: unterminated {quote} literal")
 
 
-# TEXT POSTGRESQL SPLITS OTHERWISE (review of argocd#318). This lexer is MariaDB's, and memory-db runs PostgreSQL
+# TEXT POSTGRESQL SPLITS OTHERWISE (reviews of argocd#318). This lexer is MariaDB's, and memory-db runs PostgreSQL
 # 17 (ADR-1638). Each construct below hides text from one server that the other runs, so a second statement can sit
 # where this lexer reads a comment or a string. MariaDB needs none of them in a migration, so each is red for every
-# class and every module.
+# class and every module. These are the split points known so far, not a complete list: anything else PostgreSQL
+# lexes differently is refused by the positive grammar or fails at parse.
 LEXER_SPLITS = {
     "#": "a # comment is not admitted (MariaDB skips it, PostgreSQL reads # as an operator and runs the rest)",
     "/*": "a nested /* inside a comment is not admitted (PostgreSQL nests block comments, MariaDB ends at the first */)",
     "--": "-- with no space after it is not admitted (a comment to PostgreSQL, two minus signs to MariaDB)",
+    "\r": "a carriage return inside a -- comment is not admitted (PostgreSQL ends the comment there, MariaDB at the line feed)",
     "$": "a $ outside a literal is not admitted (PostgreSQL reads $$ … $$ as a string, MariaDB as an identifier)",
 }
 
 
 def tokens(sql: str) -> list[Token]:
     """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read, and on
-    any text PostgreSQL would split differently (`LEXER_SPLITS`): a `#` comment, a nested `/*`, a `--` with no space
-    after it, and a `$` outside a literal."""
+    the text PostgreSQL is known to split differently (`LEXER_SPLITS`): a `#` comment, a nested `/*`, a `--` with no
+    space after it, a carriage return inside a `--` comment, and a `$` outside a literal."""
     found: list[Token] = []
     i = 0
     while i < len(sql):
@@ -250,7 +257,10 @@ def tokens(sql: str) -> list[Token]:
             i += 1
         elif sql.startswith("--", i) and (i + 2 == len(sql) or sql[i + 2] == " " or ord(sql[i + 2]) < 32):
             stop = sql.find("\n", i)
-            i = len(sql) if stop < 0 else stop
+            stop = len(sql) if stop < 0 else stop
+            if "\r" in sql[i:stop]:
+                raise Red(LEXER_SPLITS["\r"])
+            i = stop
         elif sql.startswith("--", i):
             raise Red(LEXER_SPLITS["--"])
         elif char == "#":
@@ -261,7 +271,8 @@ def tokens(sql: str) -> list[Token]:
             stop = sql.find("*/", i + 2)
             if stop < 0:
                 raise Red("unparseable: unterminated /* comment")
-            if "/*" in sql[i + 2 : stop]:
+            # Up to and including the `*` of the closing `*/`: in `/*/*/` PostgreSQL reads that `*` as a nested `/*`.
+            if "/*" in sql[i + 2 : stop + 1]:
                 raise Red(LEXER_SPLITS["/*"])
             i = stop + 2
         elif char in "'\"`":
@@ -457,8 +468,10 @@ INDEX_METHODS = ("BTREE", "HASH", "GIN", "GIST", "BM25", "HNSW")
 
 
 # PostgreSQL 17's reserved key words, both categories (`kwlist.h`: RESERVED_KEYWORD and TYPE_FUNC_NAME_KEYWORD).
-# Unquoted, none is a name to PostgreSQL: `CREATE INDEX CONCURRENTLY ON t …` reads CONCURRENTLY as the option, and
-# `(current_user)` is an expression, the SQL-value function, never a column. A double-quoted name is an identifier.
+# Unquoted, none is a name to PostgreSQL: `CREATE INDEX CONCURRENTLY ON t USING btree (a)` reads CONCURRENTLY as the
+# option, and `USING btree (current_user)` is an expression, the SQL-value function, never a column. A double-quoted
+# name is an identifier. THE CHECK COVERS THE POSTGRESQL `USING` FORM ONLY: the MariaDB form without USING
+# (`CREATE INDEX concurrently ON t (a)`) is not checked, and on a PostgreSQL module it fails closed at boot.
 PG_RESERVED = frozenset(
     "ALL ANALYSE ANALYZE AND ANY ARRAY AS ASC ASYMMETRIC BOTH CASE CAST CHECK COLLATE COLUMN CONSTRAINT CREATE "
     "CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEFAULT DEFERRABLE DESC "

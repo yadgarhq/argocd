@@ -23,7 +23,9 @@ One constructed case per arm:
   and a PostgreSQL reserved word as a name red;
 - text PostgreSQL splits otherwise (review of argocd#318), red in every
   class for every module: a `#` comment, a nested `/*`, a `--` with no space
-  after it and a `$` outside a literal, with each smuggle a reviewer found;
+  after it, a carriage return inside a `--` comment (delta re-review) and a
+  `$` outside a literal, with each smuggle a reviewer found, the overlapping
+  `/*/*/` included, and the green boundary cases beside them;
 - class C: ADD COLUMN nullable or NOT NULL DEFAULT <literal> green, every spec;
   NOT NULL without a default, a non-literal default, AUTO_INCREMENT, a
   generated column, an inline UNIQUE / CHECK / REFERENCES, ALGORITHM=, a type
@@ -397,6 +399,19 @@ SMUGGLES = [
     pytest.param("ALTER TABLE t ADD COLUMN a INT DEFAULT 1 # 1; DROP TABLE users; ALTER TABLE z ADD COLUMN b INT\n", "#", id="hash-c"),
     pytest.param("CREATE TABLE t (a INT DEFAULT 1 --'\n); DROP TABLE users; CREATE TABLE z (b INT --'\n)", "--", id="dashes-a"),
     pytest.param("CREATE TABLE t (a TEXT DEFAULT $$'$$); DROP TABLE users; CREATE TABLE z (b TEXT DEFAULT $$'$$)", "$", id="dollar-a"),
+    # Delta re-review of argocd#318: an overlapping nested comment, `/*/*/` and `/* /*/`, where the second `/*` shares
+    # its `*` with MariaDB's closing `*/`; and a carriage return, which ends a `--` comment for PostgreSQL only.
+    pytest.param("CREATE TABLE t (a VARCHAR(50) DEFAULT /*/*/ ' */ */ 1); DROP TABLE users; CREATE TABLE u (b INT) -- ')", "/*", id="overlap-a"),
+    pytest.param("CREATE INDEX i ON t USING gin (a) WITH (fastupdate = /*/*/ 'x */ */ off); DROP TABLE users; --')", "/*", id="overlap-b"),
+    pytest.param("ALTER TABLE t ADD COLUMN a VARCHAR(50) DEFAULT /*/*/ ' */ */ 1; DROP TABLE users; ALTER TABLE u ADD COLUMN b INT -- '", "/*", id="overlap-c"),
+    pytest.param("CREATE TABLE t (a VARCHAR(50) DEFAULT /* /*/ ' */ */ 1); DROP TABLE users; CREATE TABLE u (b INT) -- ')", "/*", id="spaced-overlap-a"),
+    pytest.param("CREATE INDEX i ON t USING gin (a) WITH (fastupdate = /* /*/ 'x */ */ off); DROP TABLE users; --')", "/*", id="spaced-overlap-b"),
+    pytest.param("CREATE TABLE t (a INT) -- x\r; DROP TABLE users\n", "\r", id="cr-a"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT -- x\r; DROP TABLE users\n", "\r", id="cr-c"),
+    pytest.param("CREATE INDEX i ON t USING btree (a) -- x\r; DROP TABLE users\n", "\r", id="cr-b"),
+    pytest.param("CREATE TABLE t (a INT) --\r; DROP TABLE users\n", "\r", id="bare-cr-a"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT --\r; DROP TABLE users\n", "\r", id="bare-cr-c"),
+    pytest.param("CREATE INDEX i ON t USING btree (a) --\r; DROP TABLE users\n", "\r", id="bare-cr-b"),
 ]
 
 
@@ -422,6 +437,21 @@ def test_each_construct_postgresql_splits_otherwise_is_red_alone(sql: str, const
 
 def test_a_plain_block_comment_and_a_spaced_dash_comment_stay_green() -> None:
     assert green("CREATE TABLE t (a INT /* x * / y */) -- z /* w\n") == "A"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE TABLE t (a INT /**/)", id="empty-block"),
+        pytest.param("CREATE TABLE t (a INT /*/ x */)", id="slash-first"),
+        pytest.param("CREATE TABLE t (a INT /* a */)", id="block"),
+        pytest.param("CREATE TABLE t (a INT) -- ok\n", id="dash-comment"),
+        pytest.param("CREATE TABLE t (a INT) --", id="dashes-at-end"),
+        pytest.param("CREATE TABLE t (a INT)\r\n", id="crlf-outside-a-comment"),
+    ],
+)
+def test_the_boundary_cases_beside_the_split_points_stay_green(sql: str) -> None:
+    assert green(sql) == "A"
 
 
 # ── class C: ALTER TABLE ADD COLUMN ─────────────────────────────────────────
