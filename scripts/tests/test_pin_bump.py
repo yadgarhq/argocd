@@ -1419,6 +1419,27 @@ def test_a_reflowed_list_that_changes_the_old_entries_is_still_a_residual(entrie
     assert "iam-db: schema source src/schema.rs changed outside the added migration(s)" in reasons, reasons
 
 
+def listed(entries: str) -> str:
+    return "pub fn migrations() -> Vec<Migration> {\n    vec![" + entries + "]\n}\n"
+
+
+def test_the_canonical_list_drops_layout_only() -> None:
+    assert pb.canonical_migration_list(listed("\n  a(),\n  b :: c( ),\n")) == listed("a(), b::c()")
+
+
+def test_the_canonical_list_leaves_an_entry_that_is_not_a_call_as_written() -> None:
+    """P1: `a b()` is not one path, so the list is not rewritten and never meets `ab()`."""
+    spaced = listed("a b(), c()")
+    assert pb.canonical_migration_list(spaced) == spaced
+    assert pb.canonical_migration_list(spaced) != pb.canonical_migration_list(listed("ab(), c()"))
+
+
+@pytest.mark.parametrize("entries", ["a() /* x */, b()", "a(), // x\n b()", 'a("x"), b()', "a(1), b()", "m!(), b()"])
+def test_the_canonical_list_leaves_a_list_with_a_comment_string_argument_or_macro_as_written(entries: str) -> None:
+    """P2: fail closed; such a list is compared as written."""
+    assert pb.canonical_migration_list(listed(entries)) == listed(entries)
+
+
 MEMORY_DB_OLD, MEMORY_DB_NEW = "e4-memory-db-v0.3.0", "e4-memory-db-v0.4.0"
 
 

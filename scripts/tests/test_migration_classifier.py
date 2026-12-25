@@ -19,7 +19,11 @@ One constructed case per arm:
   green for an allowlisted method (yaadgaar 1164), with memory-db v0.4.0's
   bm25 migration; an unknown method, a method in the MySQL trailing slot, an
   expression, an operator class, WHERE, INCLUDE, TABLESPACE, a non-literal
-  WITH value and a `#` comment red;
+  WITH value, an off-list method (brin, spgist), a NULL storage parameter
+  and a PostgreSQL reserved word as a name red;
+- text PostgreSQL splits otherwise (review of argocd#318), red in every
+  class for every module: a `#` comment, a nested `/*`, a `--` with no space
+  after it and a `$` outside a literal, with each smuggle a reviewer found;
 - class C: ADD COLUMN nullable or NOT NULL DEFAULT <literal> green, every spec;
   NOT NULL without a default, a non-literal default, AUTO_INCREMENT, a
   generated column, an inline UNIQUE / CHECK / REFERENCES, ALGORITHM=, a type
@@ -138,7 +142,6 @@ def test_a_non_literal_sql_is_red(expression: str) -> None:
         pytest.param("CREATE TABLE t (a VARCHAR(8) NOT NULL DEFAULT 'x;y')", id="string"),
         pytest.param("CREATE TABLE `t;u` (a INT)", id="backtick"),
         pytest.param("CREATE TABLE t (a INT) -- a; b\n", id="dash-comment"),
-        pytest.param("CREATE TABLE t (a INT) # a; b\n", id="hash-comment"),
         pytest.param("CREATE TABLE t (a INT /* a; b */)", id="block-comment"),
         pytest.param("CREATE TABLE t (a VARCHAR(8) NOT NULL DEFAULT 'it''s;')", id="doubled-quote"),
     ],
@@ -349,10 +352,76 @@ def test_the_postgresql_index_form_is_red_outside_its_grammar(sql: str) -> None:
     red(sql)
 
 
-def test_a_hash_comment_in_the_postgresql_form_is_red() -> None:
-    """`#` starts a comment for MariaDB but is an operator to PostgreSQL: the server would read what this lexer
-    skips."""
-    assert "#" in red("CREATE INDEX ix ON t USING btree (a) # ;DROP TABLE t")
+@pytest.mark.parametrize("method", ["brin", "spgist", "ivfflat", "rum"])
+def test_a_real_postgresql_method_off_the_allowlist_is_red(method: str) -> None:
+    assert "access method" in red(f"CREATE INDEX ix ON t USING {method} (a)")
+
+
+def test_a_null_storage_parameter_is_red() -> None:
+    assert "storage parameter" in red("CREATE INDEX ix ON t USING btree (a) WITH (f = NULL)")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX CONCURRENTLY ON t USING btree (a)", id="concurrently-as-name"),
+        pytest.param("CREATE INDEX IF NOT EXISTS concurrently ON t USING btree (a)", id="concurrently-lower"),
+        pytest.param("CREATE INDEX ix ON t USING btree (current_user)", id="current_user"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a, current_date)", id="current_date"),
+        pytest.param("CREATE INDEX ix ON t USING btree (session_user)", id="session_user"),
+        pytest.param("CREATE INDEX ix ON t USING btree (localtime)", id="localtime"),
+        pytest.param("CREATE INDEX ix ON t USING btree (asc)", id="asc"),
+        pytest.param("CREATE INDEX ix ON t USING btree (left)", id="type-func-name-keyword"),
+        pytest.param("CREATE INDEX ix ON user USING btree (a)", id="table"),
+    ],
+)
+def test_a_postgresql_reserved_word_as_a_name_is_red_in_the_postgresql_form(sql: str) -> None:
+    assert "reserved word" in red(sql)
+
+
+def test_the_reserved_words_are_postgresql_17s_two_reserved_categories() -> None:
+    """kwlist.h: RESERVED_KEYWORD (78) and TYPE_FUNC_NAME_KEYWORD (23); checked against libpg_query (pglast 8.9)."""
+    assert len(mc.PG_RESERVED) == 101
+    assert {"CONCURRENTLY", "CURRENT_USER", "SYSTEM_USER", "ASC", "LEFT"} <= mc.PG_RESERVED
+    assert not {"CONTENT", "TEXT_CONFIG", "MEMORY", "NAME"} & mc.PG_RESERVED
+
+
+# ── text PostgreSQL splits otherwise (review of argocd#318) ─────────────────
+
+# Each smuggle is ONE statement to this lexer (MariaDB's) and two or three to PostgreSQL (checked with pglast 8.9,
+# libpg_query). The first is the reviewer's against this PR; the others were green on main for classes A and C.
+SMUGGLES = [
+    pytest.param("CREATE INDEX i ON t USING btree (a) WITH (fillfactor = /* /* */ '1 */ 70); DROP TABLE users; --')", "/*", id="nested-comment-with-b"),
+    pytest.param("CREATE TABLE t (a INT DEFAULT /* /* */ '1 */ 1); DROP TABLE users; --')", "/*", id="nested-comment-a"),
+    pytest.param("CREATE TABLE t (a INT DEFAULT 1 # 1); DROP TABLE users; CREATE TABLE z (b INT\n)", "#", id="hash-a"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT DEFAULT 1 # 1; DROP TABLE users; ALTER TABLE z ADD COLUMN b INT\n", "#", id="hash-c"),
+    pytest.param("CREATE TABLE t (a INT DEFAULT 1 --'\n); DROP TABLE users; CREATE TABLE z (b INT --'\n)", "--", id="dashes-a"),
+    pytest.param("CREATE TABLE t (a TEXT DEFAULT $$'$$); DROP TABLE users; CREATE TABLE z (b TEXT DEFAULT $$'$$)", "$", id="dollar-a"),
+]
+
+
+@pytest.mark.parametrize("module", ["memory-db", "iam-db"])
+@pytest.mark.parametrize(("sql", "construct"), SMUGGLES)
+def test_a_statement_smuggled_past_the_lexer_is_red_for_every_module(sql: str, construct: str, module: str) -> None:
+    found = mc.classify(lit(sql), module=module, allowlist=())
+    assert not found.admitted and found.reason == mc.shown(mc.LEXER_SPLITS[construct]), found.reason
+
+
+@pytest.mark.parametrize(
+    ("sql", "construct"),
+    [
+        pytest.param("CREATE TABLE t (a INT) # a; b\n", "#", id="hash-comment"),
+        pytest.param("CREATE TABLE t (a INT /* x /* y */)", "/*", id="nested-open"),
+        pytest.param("CREATE TABLE t (a INT) --x\n", "--", id="dashes-no-space"),
+        pytest.param("CREATE TABLE t$ (a INT)", "$", id="dollar-in-name"),
+    ],
+)
+def test_each_construct_postgresql_splits_otherwise_is_red_alone(sql: str, construct: str) -> None:
+    assert red(sql) == mc.shown(mc.LEXER_SPLITS[construct])
+
+
+def test_a_plain_block_comment_and_a_spaced_dash_comment_stay_green() -> None:
+    assert green("CREATE TABLE t (a INT /* x * / y */) -- z /* w\n") == "A"
 
 
 # ── class C: ALTER TABLE ADD COLUMN ─────────────────────────────────────────

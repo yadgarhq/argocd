@@ -27,10 +27,16 @@ Class B's PostgreSQL form (yaadgaar 1164; memory-db is on PostgreSQL 17,
 ADR-1638) names its access method before the key parts: one of
 `INDEX_METHODS` (btree, hash, gin, gist, bm25, hnsw), any other red. Each key
 part is a bare column with ASC or DESC: an expression, an operator class and a
-prefix are red. Only `WITH (name = literal, …)` may follow, each name once,
-each value a single-quoted string, a number, TRUE, FALSE, ON or OFF; INCLUDE,
-WHERE, TABLESPACE and anything else are red. A `#` comment anywhere in such a
-statement is red: MariaDB's lexer skips it, PostgreSQL runs it as an operator.
+prefix are red, and so is an unquoted PostgreSQL reserved word (`PG_RESERVED`:
+CONCURRENTLY, CURRENT_USER, …) as the index, table or column name. Only
+`WITH (name = literal, …)` may follow, each name once, each value a
+single-quoted string, a number, TRUE, FALSE, ON or OFF; INCLUDE, WHERE,
+TABLESPACE and anything else are red.
+
+TEXT POSTGRESQL SPLITS OTHERWISE is red in every class, for every module
+(`LEXER_SPLITS`, review of argocd#318): a `#` comment, a `/*` nested in a
+comment, a `--` with no space after it and a `$` outside a literal. Each hides
+from one server text the other runs, so a second statement could pass as one.
 
 Class D (car 3) takes one value per column in every row, each a number, a
 SINGLE-quoted ASCII string (a double-quoted one is an identifier under
@@ -220,9 +226,22 @@ def _quoted(sql: str, start: int) -> tuple[str, int]:
     raise Red(f"unparseable: unterminated {quote} literal")
 
 
-def tokens(sql: str, comments: set[str] | None = None) -> list[Token]:
-    """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read.
-    `comments`, when given, collects `"#"` for a `#` comment: PostgreSQL reads `#` as an operator, not a comment."""
+# TEXT POSTGRESQL SPLITS OTHERWISE (review of argocd#318). This lexer is MariaDB's, and memory-db runs PostgreSQL
+# 17 (ADR-1638). Each construct below hides text from one server that the other runs, so a second statement can sit
+# where this lexer reads a comment or a string. MariaDB needs none of them in a migration, so each is red for every
+# class and every module.
+LEXER_SPLITS = {
+    "#": "a # comment is not admitted (MariaDB skips it, PostgreSQL reads # as an operator and runs the rest)",
+    "/*": "a nested /* inside a comment is not admitted (PostgreSQL nests block comments, MariaDB ends at the first */)",
+    "--": "-- with no space after it is not admitted (a comment to PostgreSQL, two minus signs to MariaDB)",
+    "$": "a $ outside a literal is not admitted (PostgreSQL reads $$ … $$ as a string, MariaDB as an identifier)",
+}
+
+
+def tokens(sql: str) -> list[Token]:
+    """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read, and on
+    any text PostgreSQL would split differently (`LEXER_SPLITS`): a `#` comment, a nested `/*`, a `--` with no space
+    after it, and a `$` outside a literal."""
     found: list[Token] = []
     i = 0
     while i < len(sql):
@@ -232,17 +251,18 @@ def tokens(sql: str, comments: set[str] | None = None) -> list[Token]:
         elif sql.startswith("--", i) and (i + 2 == len(sql) or sql[i + 2] == " " or ord(sql[i + 2]) < 32):
             stop = sql.find("\n", i)
             i = len(sql) if stop < 0 else stop
+        elif sql.startswith("--", i):
+            raise Red(LEXER_SPLITS["--"])
         elif char == "#":
-            if comments is not None:
-                comments.add("#")
-            stop = sql.find("\n", i)
-            i = len(sql) if stop < 0 else stop
+            raise Red(LEXER_SPLITS["#"])
         elif sql.startswith("/*", i):
             if sql.startswith("/*!", i) or sql.startswith("/*M!", i):
                 raise Red("executable comment (/*! */): the server runs what a comment hides")
             stop = sql.find("*/", i + 2)
             if stop < 0:
                 raise Red("unparseable: unterminated /* comment")
+            if "/*" in sql[i + 2 : stop]:
+                raise Red(LEXER_SPLITS["/*"])
             i = stop + 2
         elif char in "'\"`":
             value, stop = _quoted(sql, i)
@@ -252,6 +272,8 @@ def tokens(sql: str, comments: set[str] | None = None) -> list[Token]:
             found.append(Token("number", match.group(), match.group()))
             i = match.end()
         elif match := WORD.match(sql, i):
+            if "$" in match.group():
+                raise Red(LEXER_SPLITS["$"])
             found.append(Token("word", match.group().upper(), match.group()))
             i = match.end()
         elif char in PUNCT:
@@ -262,10 +284,10 @@ def tokens(sql: str, comments: set[str] | None = None) -> list[Token]:
     return found
 
 
-def statements(sql: str, comments: set[str] | None = None) -> list[list[Token]]:
+def statements(sql: str) -> list[list[Token]]:
     """`sql`'s statements, split on `;` outside literals and comments; one trailing `;` ends the last one."""
     pieces: list[list[Token]] = [[]]
-    for token in tokens(sql, comments):
+    for token in tokens(sql):
         if token == Token("punct", ";"):
             pieces.append([])
         else:
@@ -279,9 +301,8 @@ def statements(sql: str, comments: set[str] | None = None) -> list[list[Token]]:
 
 
 class Cursor:
-    def __init__(self, items: list[Token], *, hash_comment: bool = False) -> None:
+    def __init__(self, items: list[Token]) -> None:
         self.items, self.at = items, 0
-        self.hash_comment = hash_comment  # the SQL held a `#` comment, which only MariaDB reads as one
 
     def peek(self, offset: int = 0) -> Token | None:
         index = self.at + offset
@@ -433,15 +454,39 @@ def _table_options(cursor: Cursor) -> None:
 # The PostgreSQL access methods class B admits (yaadgaar 1164): core btree, hash, gin and gist, ParadeDB/pg_textsearch
 # bm25 and pgvector hnsw. Any other method is red: a method is extension code the index build runs.
 INDEX_METHODS = ("BTREE", "HASH", "GIN", "GIST", "BM25", "HNSW")
-HASH_COMMENT = "a # comment in a PostgreSQL statement is not admitted (# is an operator to PostgreSQL, a comment to this lexer)"
+
+
+# PostgreSQL 17's reserved key words, both categories (`kwlist.h`: RESERVED_KEYWORD and TYPE_FUNC_NAME_KEYWORD).
+# Unquoted, none is a name to PostgreSQL: `CREATE INDEX CONCURRENTLY ON t …` reads CONCURRENTLY as the option, and
+# `(current_user)` is an expression, the SQL-value function, never a column. A double-quoted name is an identifier.
+PG_RESERVED = frozenset(
+    "ALL ANALYSE ANALYZE AND ANY ARRAY AS ASC ASYMMETRIC BOTH CASE CAST CHECK COLLATE COLUMN CONSTRAINT CREATE "
+    "CURRENT_CATALOG CURRENT_DATE CURRENT_ROLE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DEFAULT DEFERRABLE DESC "
+    "DISTINCT DO ELSE END EXCEPT FALSE FETCH FOR FOREIGN FROM GRANT GROUP HAVING IN INITIALLY INTERSECT INTO LATERAL "
+    "LEADING LIMIT LOCALTIME LOCALTIMESTAMP NOT NULL OFFSET ON ONLY OR ORDER PLACING PRIMARY REFERENCES RETURNING "
+    "SELECT SESSION_USER SOME SYMMETRIC SYSTEM_USER TABLE THEN TO TRAILING TRUE UNION UNIQUE USER USING VARIADIC WHEN "
+    "WHERE WINDOW WITH "
+    "AUTHORIZATION BINARY COLLATION CONCURRENTLY CROSS CURRENT_SCHEMA FREEZE FULL ILIKE INNER IS ISNULL JOIN LEFT "
+    "LIKE NATURAL NOTNULL OUTER OVERLAPS RIGHT SIMILAR TABLESAMPLE VERBOSE".split()
+)
+
+
+def _not_reserved(token: Token | None, what: str) -> None:
+    """Red when `token` is an unquoted PostgreSQL reserved word used as a `what` name."""
+    if token is not None and token.kind == "word" and token.value in PG_RESERVED:
+        raise Red(f"{token.value} is a PostgreSQL reserved word, not usable as the {what} name in the PostgreSQL form")
 
 
 def _create_index(cursor: Cursor) -> str:
     cursor.accept("IF", "NOT", "EXISTS")
+    index = cursor.peek()
     cursor.name("index")
     cursor.expect("ON", why="unparseable: CREATE INDEX without ON")
+    table = cursor.peek()
     cursor.name("table")
     if cursor.accept("USING"):
+        _not_reserved(index, "index")
+        _not_reserved(table, "table")
         return _postgres_index(cursor)
     for part in _split_commas(cursor.group()):
         column = Cursor(part)
@@ -468,8 +513,6 @@ def _create_index(cursor: Cursor) -> str:
 def _postgres_index(cursor: Cursor) -> str:
     """The PostgreSQL form after `ON t USING`: `<method> (column [ASC|DESC], …) [WITH (name = literal, …)]` and
     nothing else. No expression, operator class, prefix, INCLUDE, WHERE or TABLESPACE (yaadgaar 1164)."""
-    if cursor.hash_comment:
-        raise Red(HASH_COMMENT)
     method = cursor.peek()
     if method is None or method.kind != "word" or method.value not in INDEX_METHODS:
         shown_method = "none" if method is None or method.kind == "punct" else method.value
@@ -477,6 +520,7 @@ def _postgres_index(cursor: Cursor) -> str:
     cursor.take()
     for part in _split_commas(cursor.group()):
         column = Cursor(part)
+        _not_reserved(column.peek(), "column")
         column.name("column")
         column.accept("ASC") or column.accept("DESC")
         if not column.done():
@@ -650,19 +694,14 @@ def _insert(cursor: Cursor, module: str, allowlist: Sequence[SeedEntry], allowli
 
 
 def classify_statement(
-    items: list[Token],
-    *,
-    module: str,
-    allowlist: Sequence[SeedEntry],
-    allowlist_problem: str | None = None,
-    hash_comment: bool = False,
+    items: list[Token], *, module: str, allowlist: Sequence[SeedEntry], allowlist_problem: str | None = None
 ) -> str:
-    """The class of one statement; raises `Red` with the reason otherwise. `hash_comment`: its SQL held a `#` comment."""
-    return _classify_statement(items, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem, hash_comment=hash_comment)[0]
+    """The class of one statement; raises `Red` with the reason otherwise."""
+    return _classify_statement(items, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem)[0]
 
 
 def _classify_statement(
-    items: list[Token], *, module: str, allowlist: Sequence[SeedEntry], allowlist_problem: str | None, hash_comment: bool = False
+    items: list[Token], *, module: str, allowlist: Sequence[SeedEntry], allowlist_problem: str | None
 ) -> tuple[str, SeedEntry | None]:
     """`(class, the admitting seed entry for class D else None)`; raises `Red` with the reason otherwise."""
     entry = None
@@ -670,7 +709,7 @@ def _classify_statement(
         raise Red("unparseable: an empty statement")
     if not _balanced(items):
         raise Red("unparseable: unbalanced parentheses")
-    cursor = Cursor(items, hash_comment=hash_comment)
+    cursor = Cursor(items)
     if cursor.accept("CREATE", "TABLE"):
         found = _create_table(cursor)
     elif cursor.accept("CREATE", "INDEX"):
@@ -713,9 +752,8 @@ def classify(
             sql=sql, checksum=checksum, statements=found, statement_class=None, reason=reason if already_shown else shown(reason)
         )
 
-    comments: set[str] = set()
     try:
-        pieces = statements(sql, comments)
+        pieces = statements(sql)
     except Red as error:
         return red(str(error))
     if len(pieces) == 1 and not pieces[0]:
@@ -723,9 +761,7 @@ def classify(
     judged, entries = [], []
     for piece in pieces:
         try:
-            c, entry = _classify_statement(
-                piece, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem, hash_comment="#" in comments
-            )
+            c, entry = _classify_statement(piece, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem)
             judged.append(StatementVerdict(text=_text(piece), statement_class=c, reason=CLASSES[c]))
             entries.append(entry)
         except Red as error:
