@@ -90,13 +90,15 @@ WHAT `run` DOES, in order. Every refusal comes before any cluster read.
      hooks included, in both directions (a field removed at head counts). Green
      only when the object set is the same at both pins, every object keeps its
      hook status (`helm.sh/hook` neither added nor removed), and every changed
-     path is exactly `spec.template.spec.containers[N].image` (anchored) of a
+     path is exactly `spec.template.spec.containers[N].image` or
+     `spec.template.spec.initContainers[N].image` (anchored, seeds P10) of a
      Deployment, StatefulSet or Job whose image repository does not move, or
      `spec.minReadySeconds` of an apps/v1 Deployment or StatefulSet that
      `pin_bump.rollout_tuning` admits (`pin_bump.ROLLOUT_FIELDS`, Max ruled
      2026-11-07, argocd#215: group bound, dotted-key aliases refused, value
      0..2147483647). An
-     initContainer image is red, as in `pin_bump.py`'s classifier.
+     initContainer image is held to the same rule, as in `pin_bump.py`'s
+     classifier.
   8. The live head diff: the fields where the head render differs from live,
      steady objects only, held to the same image and rollout-tuning rule.
   9. On a platform move only (car C10 part 2), the same over the five operator
@@ -289,6 +291,10 @@ AMBIGUOUS_SCALAR = re.compile(
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE = re.compile(r"\d+\.\d+\.\d+")
 IMAGE_PATH = re.compile(r"spec\.template\.spec\.containers\[\d+\]\.image")
+# Steps 7 and 8 (the `yadgar` render) admit an initContainer image too (seeds P10),
+# as `pin_bump.IMAGE_FIELD` does; E1 checks its module and digest. Step 9 (the
+# operator Applications) keeps `IMAGE_PATH`, as `pin_bump.classify_platform` does.
+MODULE_IMAGE_PATH = re.compile(r"spec\.template\.spec\.(?:containers|initContainers)\[\d+\]\.image")
 WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "Job"})
 WATCHED_GROUPS = frozenset({"apps", "batch", "*"})
 WATCHED_RESOURCES = frozenset({"deployments", "statefulsets", "jobs", "*", "*/*"})
@@ -889,7 +895,7 @@ def render_problems(base: dict[str, dict], head: dict[str, dict]) -> list[str]:
                 continue
             # The key carries the kind, so `old` and `new` share it. This clause is
             # the only guard on a hook of a non-workload kind (hooks skip READS).
-            if new.get("kind") not in WORKLOAD_KINDS or not IMAGE_PATH.fullmatch(path):
+            if new.get("kind") not in WORKLOAD_KINDS or not MODULE_IMAGE_PATH.fullmatch(path):
                 problems.append(f"render diff outside the image rule: {key} {path}")
                 continue
             before, after = _at(old, path), _at(new, path)
@@ -1274,7 +1280,7 @@ def dry_run(
             f"head diff outside the image rule: {key} {path}"
             for path in paths
             if not _load("pin_bump").rollout_tuning(live[key], document, path)
-            and (kind not in WORKLOAD_KINDS or not IMAGE_PATH.fullmatch(path))
+            and (kind not in WORKLOAD_KINDS or not MODULE_IMAGE_PATH.fullmatch(path))
         ]
     compared = len(base_steady)
     selectors = {}

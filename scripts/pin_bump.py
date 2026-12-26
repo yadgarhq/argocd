@@ -41,8 +41,9 @@ with a reason per failure:
   at both pins;
 - the object set is identical at both pins;
 - every changed object is a Deployment, StatefulSet or Job, and every changed
-  field is a `containers[*].image` (an initContainer's image is NEEDS-HUMAN)
-  or `spec.minReadySeconds` of an apps/v1 Deployment or StatefulSet
+  field is a `containers[*].image` or an `initContainers[*].image` (seeds P10:
+  held to the same image rules below, so the image of no parent dependency,
+  such as the starter corpus, stays NEEDS-HUMAN) or `spec.minReadySeconds` of an apps/v1 Deployment or StatefulSet
   (`ROLLOUT_FIELDS`, Max ruled 2026-11-07, argocd#215), unaliased by a dotted
   literal key, as a whole number in 0..2147483647 or removed;
 - each changed image keeps its repository, and the repository is
@@ -177,7 +178,11 @@ WRITER_HELM = "v3.18.4"
 DEFAULT_HELMS = ("/tmp/helm3184/linux-amd64/helm", "helm")  # noqa: S108  (a developer's local helm, read only)
 
 WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "Job"})
-IMAGE_FIELD = re.compile(r"^spec\.template\.spec\.containers\[\d+\]\.image$")
+# SEEDS P10: an initContainer image is judged as a container image is, by
+# `judge_image` (its repository unmoved, `ghcr.io/yadgarhq/<module>`, the module
+# moved, the digest its GHCR tag digest). `ephemeralContainers` and a CronJob's
+# `spec.jobTemplate` pod spec (#715) stay outside it.
+IMAGE_FIELD = re.compile(r"^spec\.template\.spec\.(?:containers|initContainers)\[\d+\]\.image$")
 # ROLLOUT TUNING (Max ruled 2026-11-07, argocd#215): `(apiVersion, kind,
 # exact path)` triples that may change beside the images.
 # - `minReadySeconds`: how long a new pod must stay Ready before it counts as

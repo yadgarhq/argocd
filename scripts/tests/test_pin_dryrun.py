@@ -22,10 +22,11 @@ WHAT IS ASSERTED, each with a red case:
   3. The baseline: main's render is a subset of live, hooks left out, Argo's
      tracking-id naming `yadgar` and the object. Quantities are normalised at
      resource-quantity paths only. Lists compare by index and length.
-  4. The head diff: only `containers[*].image` of a Deployment, StatefulSet or
-     Job, or `spec.minReadySeconds` of an apps/v1 Deployment or StatefulSet
-     (`pin_bump.ROLLOUT_FIELDS`, argocd#215); anything else is red,
-     initContainers, another group's `kind: Deployment`, a dotted-key alias,
+  4. The head diff: only `containers[*].image` or `initContainers[*].image`
+     (seeds P10) of a Deployment, StatefulSet or Job in its own repository, or
+     `spec.minReadySeconds` of an apps/v1 Deployment or StatefulSet
+     (`pin_bump.ROLLOUT_FIELDS`, argocd#215); anything else is red, an
+     initContainer image whose repository moves, another group's `kind: Deployment`, a dotted-key alias,
      `progressDeadlineSeconds`, `replicas`, `maxUnavailable` and
      `terminationGracePeriodSeconds` included. The object
      set is the same at both pins.
@@ -719,14 +720,26 @@ def test_a_head_diff_that_touches_a_configmap_is_red(repo: Path) -> None:
     assert {"key": "/ConfigMap//shared", "paths": ["data.LOG_LEVEL"]} in result["objects"]
 
 
-def test_an_init_container_image_change_is_red(repo: Path) -> None:
+def test_an_init_container_image_change_in_its_own_repository_is_green(repo: Path) -> None:
+    """Seeds P10: an initContainer image is held to the image rule a container image is (repository unmoved)."""
     head = head_documents()
     init = by_kind_name(head, "Deployment", "gateway")["spec"]["template"]["spec"]["initContainers"][0]
     init["image"] = "ghcr.io/yadgarhq/wait:0.1.1@sha256:" + "2" * 64
     sha = pin_branch(repo, table_docs=head)
     result = run(repo, sha, render=Render({PIN: base_documents(), TARGET: head}))
+    assert result["result"] == "green", result["problems"]
+    gateway = next(o for o in result["objects"] if o["key"] == "apps/Deployment//gateway")
+    assert "spec.template.spec.initContainers[0].image" in gateway["paths"], result["objects"]
+
+
+def test_an_init_container_image_whose_repository_moves_is_red(repo: Path) -> None:
+    head = head_documents()
+    init = by_kind_name(head, "Deployment", "gateway")["spec"]["template"]["spec"]["initContainers"][0]
+    init["image"] = "docker.io/evil/wait:latest"
+    sha = pin_branch(repo, table_docs=head)
+    result = run(repo, sha, render=Render({PIN: base_documents(), TARGET: head}))
     assert result["result"] == "red"
-    assert any("initContainers[0].image" in p for p in result["problems"]), result["problems"]
+    assert any("initContainers[0].image" in p and "repository" in p for p in result["problems"]), result["problems"]
 
 
 def test_an_env_entry_added_at_head_is_red(repo: Path) -> None:
@@ -926,6 +939,20 @@ def test_the_image_rule_is_anchored() -> None:
     assert pin_dryrun.IMAGE_PATH.fullmatch("spec.template.spec.containers[0].image")
     for path in ("x.spec.template.spec.containers[0].image", "spec.template.spec.containers[0].image.x", "spec.template.spec.initContainers[0].image"):
         assert not pin_dryrun.IMAGE_PATH.fullmatch(path)
+
+
+def test_the_module_image_rule_is_anchored_and_admits_init_containers() -> None:
+    """Steps 7 and 8 (the `yadgar` render): containers and initContainers (seeds P10). Step 9 (the operator
+    Applications) keeps `IMAGE_PATH`, containers only, as `pin_bump.classify_platform` does."""
+    for path in ("spec.template.spec.containers[0].image", "spec.template.spec.initContainers[3].image"):
+        assert pin_dryrun.MODULE_IMAGE_PATH.fullmatch(path), path
+    for path in (
+        "x.spec.template.spec.initContainers[0].image",
+        "spec.template.spec.initContainers[0].image.x",
+        "spec.template.spec.ephemeralContainers[0].image",
+        "spec.jobTemplate.spec.template.spec.initContainers[0].image",
+    ):
+        assert not pin_dryrun.MODULE_IMAGE_PATH.fullmatch(path), path
 
 
 def test_a_downgrade_is_refused(repo: Path) -> None:

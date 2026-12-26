@@ -26,8 +26,9 @@ One constructed case per arm:
   removed yadgarhq git `yadgar-*` crate pin is NOT (ADR-1780: listed by
   `crate_moves` as information only, also beside an unpinnable spec or a new
   env read, which stay NEEDS-HUMAN); a swap to another repository and a
-  registry lock line stay NEEDS-HUMAN; a DaemonSet, an initContainer and a swap inside the registry are
-  NEEDS-HUMAN; a platform move is left to the operator evidence (car C10,
+  registry lock line stay NEEDS-HUMAN; a DaemonSet and a swap inside the registry are
+  NEEDS-HUMAN; an initContainer image is judged as a container image is (seeds P10), and one of
+  no parent dependency (the starter corpus) or of a CronJob (#715) stays NEEDS-HUMAN; a platform move is left to the operator evidence (car C10,
   `test_pin_platform.py`);
 - E1 rollout tuning (Max ruled 2026-11-07, argocd#215): `spec.minReadySeconds`
   of an apps/v1 Deployment or StatefulSet, as a whole number in 0..2**31-1 or
@@ -376,15 +377,86 @@ def test_a_swap_inside_the_registry_is_needs_human() -> None:
     assert any("apps/Deployment//iam" in r and "repository" in r for r in verdict.reasons), verdict.reasons
 
 
-def test_an_init_container_image_change_is_needs_human() -> None:
-    """Only `containers[*].image` may change (the C1 dispatch), not an initContainer's."""
-    def gateway_init(version: str) -> list:
-        image = f"ghcr.io/yadgarhq/gateway@{DIGEST[('gateway', version)]}"
-        return render_at("0.12.10")[1:] + [workload("Deployment", "gateway", image, "initContainers")]
+def init_render(kind: str, image: str) -> list:
+    """`render_at("0.12.10")` with gateway's Deployment replaced by a `kind` whose initContainer runs `image`."""
+    return render_at("0.12.10")[1:] + [workload(kind, "gateway", image, "initContainers")]
 
-    verdict = classify(two_helms(gateway_init("0.12.10"), gateway_init("0.12.11")))
+
+def gateway_image(version: str) -> str:
+    return f"ghcr.io/yadgarhq/gateway@{DIGEST[('gateway', version)]}"
+
+
+def test_an_init_container_image_change_to_its_module_tag_digest_is_accept() -> None:
+    """Seeds P10: an initContainer image is judged as a container image is (the same per-image rules)."""
+    verdict = classify(two_helms(init_render("Deployment", gateway_image("0.12.10")), init_render("Deployment", gateway_image("0.12.11"))))
+    assert verdict.reasons == []
+    assert verdict.accept
+    assert [(c["object"], c["field"], c["module"]) for c in verdict.changed] == [
+        ("apps/Deployment//gateway", "spec.template.spec.initContainers[0].image", "gateway")
+    ]
+
+
+@pytest.mark.parametrize("kind", ["StatefulSet", "Job"])
+def test_an_init_container_image_change_on_each_workload_kind_is_accept(kind: str) -> None:
+    verdict = classify(two_helms(init_render(kind, gateway_image("0.12.10")), init_render(kind, gateway_image("0.12.11"))))
+    assert verdict.accept, verdict.reasons
+
+
+def test_an_init_container_digest_that_is_not_the_tag_digest_is_needs_human() -> None:
+    verdict = classify(
+        two_helms(init_render("Deployment", gateway_image("0.12.10")), init_render("Deployment", "ghcr.io/yadgarhq/gateway@sha256:" + "9" * 64))
+    )
     assert not verdict.accept
-    assert any("initContainers" in r for r in verdict.reasons), verdict.reasons
+    assert any("initContainers[0].image" in r and "gateway:0.12.11" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_an_init_container_repository_swap_is_needs_human() -> None:
+    new = init_render("Deployment", f"ghcr.io/elsewhere/gateway@{DIGEST[('gateway', '0.12.11')]}")
+    verdict = classify(two_helms(init_render("Deployment", gateway_image("0.12.10")), new))
+    assert not verdict.accept
+    assert any("initContainers[0].image" in r and "repository" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_an_init_container_image_of_no_parent_dependency_is_needs_human() -> None:
+    """The starter corpus shape (seeds SD4): `ghcr.io/yadgarhq/seeds` is no dependency of the parent, so its digest
+    has no module tag to be checked against. It stays NEEDS-HUMAN; P10 widens the path only, not the image rules."""
+    old = init_render("Job", "ghcr.io/yadgarhq/seeds@sha256:" + "a" * 64)
+    new = init_render("Job", "ghcr.io/yadgarhq/seeds@sha256:" + "b" * 64)
+    verdict = classify(two_helms(old, new))
+    assert not verdict.accept
+    assert any("seeds" in r and "no dependency" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_an_init_container_image_change_on_a_daemon_set_is_needs_human() -> None:
+    verdict = classify(two_helms(init_render("DaemonSet", gateway_image("0.12.10")), init_render("DaemonSet", gateway_image("0.12.11"))))
+    assert not verdict.accept
+    assert any("DaemonSet" in r and "initContainers" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_cron_job_init_container_image_change_is_still_needs_human() -> None:
+    """#715 is not folded in: a CronJob is no workload kind, and its pod spec is under `spec.jobTemplate`."""
+
+    def cron(image: str) -> list:
+        job = workload("Job", "gateway", image, "initContainers")
+        cron_job = {"apiVersion": "batch/v1", "kind": "CronJob", "metadata": {"name": "gateway"}, "spec": {"jobTemplate": {"spec": job["spec"]}}}
+        return render_at("0.12.10")[1:] + [cron_job]
+
+    verdict = classify(two_helms(cron(gateway_image("0.12.10")), cron(gateway_image("0.12.11"))))
+    assert not verdict.accept
+    assert any("CronJob" in r and "initContainers" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_the_image_field_is_anchored_and_admits_containers_and_init_containers_only() -> None:
+    for path in ("spec.template.spec.containers[0].image", "spec.template.spec.initContainers[12].image"):
+        assert pb.IMAGE_FIELD.match(path), path
+    for path in (
+        "spec.template.spec.ephemeralContainers[0].image",
+        "x.spec.template.spec.initContainers[0].image",
+        "spec.template.spec.initContainers[0].image.x",
+        "spec.template.spec.initContainers[0].command",
+        "spec.jobTemplate.spec.template.spec.initContainers[0].image",
+    ):
+        assert not pb.IMAGE_FIELD.match(path), path
 
 
 # ── E1: rollout tuning (Max ruled 2026-11-07, argocd#215) ───────────────────
