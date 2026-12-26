@@ -32,6 +32,10 @@ from test_yadgar_application import env_of, env_value, mutated, set_env
 PROJECT_VALIDATION_ENV = "YADGAR_PROJECT_VALIDATION_MODE"
 ORG_GRANTS_ENV = "YADGAR_PROJECT_VALIDATION_ORG_GRANTS"
 PROJECT_VALIDATION_LINE = "projectValidation: { orgGrants: enforcing }"
+# memory-db's own line. Chart 0.62.12 refuses to render when memory-db is `enforcing` and the
+# gateway is `counting` (yaadgaar #1145), so a case that sets the gateway to `counting` must pair it.
+MEMORY_DB_VALIDATION_LINE = 'projectValidation: { mode: "enforcing", orgGrants: "enforcing" }'
+MEMORY_DB_COUNTING_LINE = 'projectValidation: { mode: "enforcing", orgGrants: "counting" }'
 
 
 def gateway_deployments(documents: list) -> list:
@@ -60,8 +64,12 @@ def documents_of(tree: Path) -> list:
     return [d for d in parent_render(tree) if isinstance(d, dict) and d.get("kind")]
 
 
-def rewritten(tmp_path: Path, replacement: str | None) -> Path:
-    """A copy of the tree whose `projectValidation` line is replaced, or dropped when `replacement` is None."""
+def rewritten(tmp_path: Path, replacement: str | None, *, memory_db_counting: bool = False) -> Path:
+    """A copy of the tree whose `projectValidation` line is replaced, or dropped when `replacement` is None.
+
+    `memory_db_counting` also sets memory-db's `orgGrants` to `counting`, so the pair is the
+    one the chart accepts (the gateway and memory-db agree) and the gateway line alone is what differs.
+    """
     tree = a_copy_of_the_tree(tmp_path)
     application = tree / "applications" / "yadgar.yaml"
     text = application.read_text()
@@ -73,7 +81,11 @@ def rewritten(tmp_path: Path, replacement: str | None) -> Path:
                 continue
             line = line.replace(PROJECT_VALIDATION_LINE, replacement)
         lines.append(line)
-    application.write_text("\n".join(lines) + "\n")
+    text = "\n".join(lines) + "\n"
+    if memory_db_counting:
+        assert text.count(MEMORY_DB_VALIDATION_LINE) == 1
+        text = text.replace(MEMORY_DB_VALIDATION_LINE, MEMORY_DB_COUNTING_LINE)
+    application.write_text(text)
     return tree
 
 
@@ -116,5 +128,10 @@ def test_a_mode_put_back_fails_the_real_render(tmp_path: Path) -> None:
 
 
 def test_the_line_removed_renders_the_chart_default_counting(tmp_path: Path) -> None:
-    """The red case on a REAL render: without the line, the chart default `counting` reaches the pod."""
-    assert org_grants_failures(documents_of(rewritten(tmp_path, None))) == {"Deployment/gateway": "counting"}
+    """The red case on a REAL render: without the line, the chart default `counting` reaches the pod.
+
+    memory-db is set to `counting` too: from chart 0.62.12 an `enforcing` memory-db over a `counting`
+    gateway does not render at all (yaadgaar #1145), which would hide what this case asserts.
+    """
+    tree = rewritten(tmp_path, None, memory_db_counting=True)
+    assert org_grants_failures(documents_of(tree)) == {"Deployment/gateway": "counting"}
