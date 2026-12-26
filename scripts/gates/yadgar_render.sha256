@@ -1,6 +1,6 @@
 # K3: sha256 of each object `applications/yadgar.yaml` renders, as canonical JSON.
 # Regenerate: python3 scripts/gates/test_yadgar_application.py --write
-targetRevision  0.62.16
+targetRevision  0.62.19
 2355fad035bd3696b4fc741ed21eba814d3f4941a75fa16fb16cc73d4a4f0696  /ConfigMap//audit
 d19a8a2ae018718b5fd1626dade2ec71e47cd2516e203491e319a02e4dab0968  /ConfigMap//gateway-knobs
 a4edab36c3a45ac499e29592f17dc655fc5709f2564f7e001527637c07d64203  /ConfigMap//nats-config
@@ -35,8 +35,8 @@ f7fbf51e315c76aa5f8d5a644ebece8b64f8b6dc2e9b88699b84aaf8b1fc7103  /ServiceAccoun
 4ab44c845495c44fa44e2d069450e3231ded1d468fcddc3baaf4822faf103f31  /ServiceAccount//tag-db
 c0e197e038ddb56ee493c89d54a9f31a7a28989db10e6b62499af0d35298bc60  /ServiceAccount//task
 edb82b5473dc6e2170e034831628de8b51bc03c3dbc474c487c285b8e25ee7bb  /ServiceAccount//task-db
-c2e62270f0ca4fe3b8276d6f12f96021dd691d53a31ad04fd285fe02679349e0  apps/Deployment//gateway
-272d375c5d1df09193aa82fb623d05c4a8aa2e95e900a83efd011adc4a021341  apps/Deployment//iam
+1114331a9971ab0ab9364a80bcc012f5ad6fb0b7865d8366d283c0ae62018566  apps/Deployment//gateway
+60988c6ef649dbdd84091640b28e43ed6d457c2c5fc1b4e75710200e99cda927  apps/Deployment//iam
 848046f409e23ccd9aecf53014820ebb2cdbe2ff4c958ada3d1e413706684eb9  apps/Deployment//iam-db
 9db590a59defbe742c4ecd9f60f77144caf0da67c6a999203a8674bcda876ef2  apps/Deployment//memory
 6ec16b2ab9392e2cb897a1538fda88e9bbdf10a8fd772d3fd8da89f18cbdd65c  apps/Deployment//memory-db
@@ -44,7 +44,7 @@ c2e62270f0ca4fe3b8276d6f12f96021dd691d53a31ad04fd285fe02679349e0  apps/Deploymen
 152b6a8eb959a9f75af8f2894dd2294d1ea71e20401083d4efc359c315457d72  apps/Deployment//project-db
 5c76317732493c7ec1ddb72a5bf303b8ccbb60f269073aebba4e22f201d00cb3  apps/Deployment//tag
 b12ed822eba4e50061024b03cce3171e66094d6d0dc6c20d7e31221a1d492435  apps/Deployment//tag-db
-b65f91b265b48e452c373755e041b3ddfe039238cf9399418f8de9f46073dc91  apps/Deployment//task
+220f95bb840b1ae4c34b25fd600b2680a2cff9ba222032b11a20a281a66b8319  apps/Deployment//task
 3138411c5dcc8af0e3e1f0d5b62aa4d0b64ffe346ae701a461e5c76819035f81  apps/Deployment//task-db
 9ce974ab2ec1355f6db1207010f3ca0ce9e865452a7326abac5b05abf5aae5ab  apps/Deployment//valkey
 ac400f473326a515f75c682ab0cfbe208dc56fa5195be844057da6c67fba9d9e  apps/StatefulSet//nats
