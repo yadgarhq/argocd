@@ -424,6 +424,12 @@ spec:
               clients: [task],
               scrapeFrom: { namespace: observability },
             }
+          # Days task-db keeps the claim of each D9 idempotency key (ADR-1841).
+          # task-db 0.12.5 declares the key but does not read it (ADR-1851 step 1);
+          # task-db 0.13.0 renders it as RETENTION_CLAIM_DAYS and requires it. No
+          # chart default (R-b, ADR-0705). project-db gets its own key after the
+          # next pin: project-db 0.11.5 refuses `retention` (yaadgaar 1274 chain).
+          retention: { claimDays: 30 }
           # See `iam-db.database` above for why both lines exist, what `create: true`
           # adopts, and what refuses the apply without the `className`.
           database:
