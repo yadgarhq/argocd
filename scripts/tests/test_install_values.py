@@ -134,14 +134,15 @@ PROBE_SECONDS = PROBE_DEADLINE + PROBE_GRACE
 #     run IN PARALLEL). #24 gives each its own `activeDeadlineSeconds`: the Job
 #     controller's own pod backoff (10 + 20 + 40 + 80 = 150 s, `backoffLimit: 4`)
 #     plus 5 attempts of (a 30 s scheduling/start allowance + its requests x a
-#     10 s `--max-time` each). bootstrap-secrets makes 4 requests with
+#     10 s `--max-time` each). bootstrap-secrets makes 5 requests with
 #     `iamKeys.create: true` (valkey-password, nats-auth, nats-auth-gateway,
-#     iam-keys; ADR-1086), so its attempt is 30 + 4*10 = 70 s and its deadline
-#     150 + 5*70 = 500 s (450 s while iamKeys was off, ADR-0810);
+#     nats-auth-audit, iam-keys; ADR-1086, platform 0.3.0 audit AU3), so its
+#     attempt is 30 + 5*10 = 80 s and its deadline 150 + 5*80 = 550 s (500 s
+#     before nats-auth-audit, 450 s while iamKeys was off, ADR-0810);
 #     admin-bootstrap-token makes 1 and is smaller. The two Jobs share the
 #     larger deadline. Neither sets `terminationGracePeriodSeconds`, so
 #     Kubernetes' pod default, 30 s, applies.
-BOOTSTRAP_DEADLINE = (10 + 20 + 40 + 80) + 5 * (30 + 4 * 10)
+BOOTSTRAP_DEADLINE = (10 + 20 + 40 + 80) + 5 * (30 + 5 * 10)
 BOOTSTRAP_GRACE = 30
 BOOTSTRAP_JOB_SECONDS = BOOTSTRAP_DEADLINE + BOOTSTRAP_GRACE
 #   SYNC-PHASE HEALTH. yadgar's sync is multi-step (it has Pre- and PostSync
@@ -170,7 +171,7 @@ ATTEMPT_ALLOWANCE = {
     "yadgar": (
         YADGAR_ATTEMPT_SECONDS,
         "bounded: activeDeadlineSeconds + grace, platform#24 (forward-looking): "
-        "preflight 1260+60, probe 1200+45, bootstrap deadline 500+30 (iamKeys on "
+        "preflight 1260+60, probe 1200+45, bootstrap deadline 550+30 (iamKeys on "
         "in this org); "
         "measured, not bounded: Sync-phase health, 90 s",
     ),
@@ -338,14 +339,14 @@ def test_the_retry_waits_are_the_measured_sequence() -> None:
 def test_yadgar_per_attempt_is_the_documented_bounds() -> None:
     assert (PREFLIGHT_DEADLINE, PREFLIGHT_GRACE) == (1260, 60)
     assert (PROBE_DEADLINE, PROBE_GRACE) == (1200, 45)
-    assert (BOOTSTRAP_DEADLINE, BOOTSTRAP_GRACE) == (500, 30)
-    assert (PREFLIGHT_SECONDS, PROBE_SECONDS, BOOTSTRAP_JOB_SECONDS, SYNC_HEALTH_SECONDS) == (1320, 1245, 530, 270)
-    assert YADGAR_ATTEMPT_SECONDS == 3365
+    assert (BOOTSTRAP_DEADLINE, BOOTSTRAP_GRACE) == (550, 30)
+    assert (PREFLIGHT_SECONDS, PROBE_SECONDS, BOOTSTRAP_JOB_SECONDS, SYNC_HEALTH_SECONDS) == (1320, 1245, 580, 270)
+    assert YADGAR_ATTEMPT_SECONDS == 3415
 
 
 def test_the_floor_is_yadgars_chain() -> None:
-    # 1050 s of backoff plus 7 attempts of 3365 s.
-    assert sync_timeout_floor() == 1050 + 7 * 3365 == 24605
+    # 1050 s of backoff plus 7 attempts of 3415 s.
+    assert sync_timeout_floor() == 1050 + 7 * 3415 == 24955
 
 
 def test_every_automated_application_is_read() -> None:
@@ -408,7 +409,7 @@ def test_a_new_manual_application_needs_no_row(copy: Path) -> None:
             }
         )
     )
-    assert sync_timeout_floor(copy) == 24605
+    assert sync_timeout_floor(copy) == 24955
 
 
 @pytest.mark.parametrize("limit", [0, -1], ids=["zero", "forever"])
@@ -426,8 +427,8 @@ def test_a_dropped_retry_block_falls_back_to_the_implicit_one(copy: Path) -> Non
     document = yaml.safe_load(path.read_text())
     del document["spec"]["syncPolicy"]["retry"]
     path.write_text(yaml.safe_dump(document))
-    # 310 s of implicit backoff plus 6 attempts of 3365 s.
-    assert sync_timeout_floor(copy) == 310 + 6 * 3365
+    # 310 s of implicit backoff plus 6 attempts of 3415 s.
+    assert sync_timeout_floor(copy) == 310 + 6 * 3415
 
 
 @pytest.mark.parametrize(
