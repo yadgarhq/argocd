@@ -70,7 +70,7 @@ spec:
     # stamps this line, `kind/application.yaml`'s and the `platform` pin of
     # `operators-application.yaml` in the commit each tag points at (ADR-0820),
     # so each tag's examples pin that tag. In your copy, you move it.
-    targetRevision: 0.62.19
+    targetRevision: 0.69.0
     helm:
       valuesObject:
         # THIS ORGANISATION'S VALUES FOR THE PARENT CHART, READ BY infra/yadgar-app.yaml
@@ -200,6 +200,15 @@ spec:
           # renders nothing from them. `memory` serves TLS on `memory-tls` with
           # `clientAuth: "required"`, and the gateway presents `gateway-client-tls`.
           memory: { host: memory, tls: { enabled: true, caSecret: memory-tls } }
+          # DIAL to block (block B6, yaadgaar #1252). gateway 0.22.1 (gateway#280, the
+          # K-8 expand) accepts `gateway.block`; the B6 contract release requires
+          # `block.host` and `block.tls.enabled`, with no chart default. TLS stays off
+          # until `platform` mints `block-tls` and the block chart serves TLS: then set
+          # `enabled: true` and `caSecret: block-tls` in one change. State no other
+          # `block` key: the 0.22.1 schema refuses `port`, `requestTimeoutSeconds`,
+          # `tls.caSecretKey` and `tls.domain`. The pinned gateway 0.22.2 accepts the
+          # key and renders nothing from it yet. The dial is lazy (ADR-0532).
+          block: { host: block, tls: { enabled: false } }
           # THE CLIENT LEAF EACH CALLER PRESENTS ON ITS DIALS (ledger 770, ADR-0852).
           # `platform` issues `gateway-client-tls`, `iam-client-tls`, `task-client-tls`
           # and `project-client-tls`. This value and `iamDb`, `taskDb` and `projectDb`
@@ -418,6 +427,11 @@ spec:
             clientAuth: "required"
             clientCaSecret: task-db-tls
             clientCaSecretKey: ca.crt
+          # The D9 claim replay window in days (ADR-1841, R-b): task-db v0.13.0
+          # requires it (2 to 3650) and has no default. The parent chart sets 30
+          # in its CI and example values.
+          retention:
+            claimDays: 30
           networkPolicy:
             {
               enabled: true,
@@ -459,6 +473,11 @@ spec:
             clientAuth: "required"
             clientCaSecret: project-db-tls
             clientCaSecretKey: ca.crt
+          # The D9 claim replay window in days (ADR-1841, R-b): project-db v0.12.0
+          # requires it (2 to 3650) and has no default. The parent chart sets 30
+          # in its CI and example values.
+          retention:
+            claimDays: 30
           networkPolicy:
             {
               enabled: true,
