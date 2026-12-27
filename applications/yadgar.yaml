@@ -200,6 +200,14 @@ spec:
           # renders nothing from them. `memory` serves TLS on `memory-tls` with
           # `clientAuth: "required"`, and the gateway presents `gateway-client-tls`.
           memory: { host: memory, tls: { enabled: true, caSecret: memory-tls } }
+          # DIAL to block (block B6, K-8 step 3 of ADR-1851; yaadgaar 1252). gateway
+          # 0.22.2 declares the key as optional and renders nothing from it; the B6
+          # contract release requires `tls.enabled` and `host` with no chart default
+          # and renders BLOCK_*. `enabled: false` until `platform` mints `block-tls`
+          # and the block chart serves TLS; then set `true` and add
+          # `caSecret: block-tls` in one change. State no other key: 0.22.2 refuses
+          # `port`, `requestTimeoutSeconds`, `tls.caSecretKey` and `tls.domain`.
+          block: { host: block, tls: { enabled: false } }
           # THE CLIENT LEAF EACH CALLER PRESENTS ON ITS DIALS (ledger 770, ADR-0852).
           # `platform` issues `gateway-client-tls`, `iam-client-tls`, `task-client-tls`
           # and `project-client-tls`. This value and `iamDb`, `taskDb` and `projectDb`
