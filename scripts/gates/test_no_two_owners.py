@@ -1551,13 +1551,52 @@ HOOK_DELETE_POLICY = "before-hook-creation"
 # THEM OUT. `preflight` and `envoy-gateway-probe` are Jobs too, so this map
 # names every Job the render carries, and a probe that started creating a
 # Secret would redden here by name.
-EXPECTED_MINTED = {
-    "bootstrap-secrets": ("valkey-password", "nats-auth", "nats-auth-gateway", "iam-keys"),
-    "admin-bootstrap-token": ("admin-bootstrap-token",),
-    "preflight": (),
-    "envoy-gateway-probe": (),
-    "seeder": (),
-}
+#
+# THE MAP DEPENDS ON THE PINNED PLATFORM (yaadgaar 1274). From platform 0.3.0
+# (audit AU3, platform#127, ADR-1697) `bootstrap-secrets` also mints
+# `nats-auth-audit`, BEFORE `iam-keys`, so `iam-keys` stays last and the
+# `[:-1]` of the `iamKeys.create=false` case still drops exactly it. The
+# version is `chart_pin.json`'s `platform_version`; `pin-evidence` FAILS a pin
+# move whose six platform files do not move exactly as the target chart's
+# `platform` does, so that field names the platform the render carries. Each
+# version still gets one exact, ordered tuple: a 0.3.0 render that drops the
+# new mint, or a 0.2.x render that gains it, reddens here.
+AUDIT_MINT = "nats-auth-audit"
+AUDIT_MINT_SINCE = (0, 3, 0)
+PLATFORM_VERSION = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)")
+
+
+def platform_version_of(pin: dict | None) -> tuple[int, int, int]:
+    """`chart_pin.json`'s `platform_version` as `(major, minor, patch)`; a missing or malformed one is refused."""
+    version = (pin or {}).get("platform_version")
+    match = PLATFORM_VERSION.fullmatch(version) if isinstance(version, str) else None
+    if match is None:
+        raise AssertionError(
+            f"`{CHART_PIN_FILE}` records platform_version {version!r}, not X.Y.Z; "
+            f"the expected bootstrap mints depend on it"
+        )
+    return tuple(int(part) for part in match.groups())
+
+
+def expected_minted(platform: tuple[int, int, int]) -> dict[str, tuple[str, ...]]:
+    """What each Job mints at `platform`, in mint order (see the comment above)."""
+    bootstrap = ("valkey-password", "nats-auth", "nats-auth-gateway")
+    if platform >= AUDIT_MINT_SINCE:
+        bootstrap += (AUDIT_MINT,)
+    return {
+        "bootstrap-secrets": (*bootstrap, "iam-keys"),
+        "admin-bootstrap-token": ("admin-bootstrap-token",),
+        "preflight": (),
+        "envoy-gateway-probe": (),
+        "seeder": (),
+    }
+
+
+def expected_minted_of(tree: Path) -> dict[str, tuple[str, ...]]:
+    """`expected_minted` at the platform `tree`'s `chart_pin.json` pins."""
+    return expected_minted(platform_version_of(chart_pin_of(tree)))
+
+
 IAM_KEYS_SECRET = "iam-keys"
 IAM_KEYS_KEY = "platform.bootstrap.iamKeys.create"
 MINT_LINE = re.compile(r"^\s*create (\S+) <<JSON", re.MULTILINE)
@@ -1667,7 +1706,7 @@ def test_the_hooks_mint_every_bootstrap_secret_including_iam_keys(working_tree: 
     """Each Job mints exactly its names; `iam-keys` is minted by `bootstrap-secrets` alone."""
     found = minted(parent_render(working_tree))
     print(f"[step 9] minted: {found}")
-    assert {job: tuple(names) for job, names in found.items()} == EXPECTED_MINTED, found
+    assert {job: tuple(names) for job, names in found.items()} == expected_minted_of(working_tree), found
     assert not iam_keys_violations(working_tree), iam_keys_violations(working_tree)
 
 
@@ -1681,7 +1720,39 @@ def test_iam_keys_appears_only_in_the_bootstrap_secrets_hook_script(working_tree
 def test_iam_keys_create_false_does_not_mint_iam_keys(working_tree: Path) -> None:
     """Red case: `iamKeys.create=false` takes `iam-keys` back out of the mint."""
     found = minted(parent_render(working_tree, ("--set", f"{IAM_KEYS_KEY}=false")))
-    assert found["bootstrap-secrets"] == list(EXPECTED_MINTED["bootstrap-secrets"][:-1]), found
+    assert found["bootstrap-secrets"] == list(expected_minted_of(working_tree)["bootstrap-secrets"][:-1]), found
+
+
+def test_platform_0_2_mints_no_audit_password() -> None:
+    """Before platform 0.3.0, `bootstrap-secrets` mints four names, `iam-keys` last."""
+    assert expected_minted((0, 2, 38))["bootstrap-secrets"] == (
+        "valkey-password", "nats-auth", "nats-auth-gateway", "iam-keys"
+    )
+
+
+@pytest.mark.parametrize("platform", [(0, 3, 0), (0, 3, 1), (1, 0, 0)])
+def test_platform_0_3_mints_the_audit_password_before_iam_keys(platform: tuple[int, int, int]) -> None:
+    """From platform 0.3.0 (audit AU3), `nats-auth-audit` is minted fourth, before `iam-keys`."""
+    assert expected_minted(platform)["bootstrap-secrets"] == (
+        "valkey-password", "nats-auth", "nats-auth-gateway", AUDIT_MINT, "iam-keys"
+    )
+
+
+def test_the_expected_mints_follow_the_pinned_platform_version() -> None:
+    assert platform_version_of({"platform_version": "0.2.37"}) == (0, 2, 37)
+    assert platform_version_of({"platform_version": "0.10.0"}) == (0, 10, 0)
+    assert platform_version_of({"platform_version": "0.10.0"}) >= AUDIT_MINT_SINCE
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [None, {}, {"platform_version": None}, {"platform_version": 3}, {"platform_version": "0.3"},
+     {"platform_version": "v0.3.0"}, {"platform_version": "0.3.0-rc.1"}, {"platform_version": " 0.3.0"}],
+    ids=["no-pin", "no-field", "null", "int", "two-parts", "v-prefix", "prerelease", "padded"],
+)
+def test_a_missing_or_malformed_platform_version_is_refused(pin: dict | None) -> None:
+    with pytest.raises(AssertionError, match="platform_version"):
+        platform_version_of(pin)
 
 
 def test_iam_keys_mint_is_create_only(working_tree: Path) -> None:
