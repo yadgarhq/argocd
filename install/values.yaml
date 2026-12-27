@@ -49,8 +49,9 @@ configs:
     # unbounded wait for Sync-phase health (3x the 90 s measured) at 270 s:
     # 1320 + 1245 + 580 + 270 = 3415 s. 1050 + 7 x 3415 = 24955 s, this
     # repo's own floor. ADR-0830 holds ONE value across this org and the chart's
-    # kind installs; the chart's own floor was 24755 when last measured (not
-    # derived here), so 25200 s (7 h) clears both, raised ahead of
+    # kind installs; the chart's own floor is 1200 + 7 x 3415 = 25105 s
+    # (yadgarhq/chart scripts/tests/test_argocd_values.py, chart#146), so
+    # 25200 s (7 h) clears both, raised ahead of
     # platform#24 merging because its release lands with no PR CI. Max ruled
     # 2026-10-01: honest numbers now, tightened through per-hook deadlines
     # (ledger 1224, yadgarhq/platform#24). Argo reads the value as an int32 and
