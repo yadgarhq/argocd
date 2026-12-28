@@ -1,6 +1,6 @@
 # K3: sha256 of each object `applications/yadgar.yaml` renders, as canonical JSON.
 # Regenerate: python3 scripts/gates/test_yadgar_application.py --write
-targetRevision  0.74.9
+targetRevision  0.75.0
 2355fad035bd3696b4fc741ed21eba814d3f4941a75fa16fb16cc73d4a4f0696  /ConfigMap//audit
 d19a8a2ae018718b5fd1626dade2ec71e47cd2516e203491e319a02e4dab0968  /ConfigMap//gateway-knobs
 cfc5cdfa642b0ed8ffd280e4d28560644bd4cc3b0c570dd5b490e900d9eac0a3  /ConfigMap//nats-config
@@ -53,7 +53,7 @@ cb5466d6849206e5ae2ac5343a59be4253d5fdde76d4880e1b783a0d9cf236b9  apps/Deploymen
 f4ef780d91e7e9f3d42b39ad9d8cf849c0a258d36ee96121ef35994912c051f5  apps/Deployment//audit-db
 52ccf8758db999c1d97f0eccab8f8b38a5b0e9f372450a41a7d83fa2763be27b  apps/Deployment//block
 3528ed42ff138a8df524c34bf650dfe2975d78338f326cf69ad167836a503e68  apps/Deployment//block-db
-3f86a2a74a29d754d170b54a71657ce2830fd639102c503a7a4070bd778271ad  apps/Deployment//gateway
+f91d72d70cd76f8667a0a99336298176804f38f9a854e589527cb630e02fed32  apps/Deployment//gateway
 e344458b412f82889350bdf2ab1a99a6bc3b85c445453d1ad421aebeee2783a7  apps/Deployment//iam
 47c14b1e91f2d65e525318c1e0bf9e33c6270d46f5b57fd5cebb51c954e2161a  apps/Deployment//iam-db
 e240024bf172e6d8396408ab990f24f288ad5a2121c66bf9e759d000e17032ad  apps/Deployment//memory
