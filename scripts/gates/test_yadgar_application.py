@@ -65,7 +65,7 @@ from test_no_two_owners import REPOSITORY, parent_render, strict_load, tuples_of
 APPLICATION = REPOSITORY / "applications" / "yadgar.yaml"
 TABLE = Path(__file__).resolve().parent / "yadgar_render.sha256"
 EXAMPLE_URL = "https://raw.githubusercontent.com/yadgarhq/chart/v{revision}/example/application.yaml"
-EXPECTED_OBJECTS = 130
+EXPECTED_OBJECTS = 178
 
 # The two paths E3 excepts, and nothing else.
 EXCEPTED = (("spec", "syncPolicy"), ("spec", "source", "helm", "valuesObject"))
@@ -276,6 +276,13 @@ CLIENT_LEAVES = {
     # memory P8: parent 0.58.0 presents this leaf on both of memory's dials by
     # default (`memory.memoryDb.tls.clientCertSecret`, `memory.tag.tls.clientCertSecret`).
     "memory": "memory-client-tls",
+    # audit P7 (parent 0.70.5, platform 0.3.2): `audit` presents this leaf (CN
+    # `audit-caller`) on both of its hops, to `audit-db` and to the broker.
+    "audit": "audit-client-tls",
+    # agent-prompt and block P7 (yaadgaar #822 step 6, riding the audit co-deploy
+    # pin): each module presents its own leaf (`platform` 0.3.1) to its `-db`.
+    "agent-prompt": "agent-prompt-client-tls",
+    "block": "block-client-tls",
 }
 
 
@@ -308,7 +315,10 @@ def test_every_issued_client_leaf_is_mounted_by_its_caller() -> None:
 # writes the issuing CA into every leaf it issues from one Issuer, so
 # `<server>-tls`'s `ca.crt` is the CA that issued the `*-client-tls` leaves
 # above. The CA root's own Secret holds the CA private key and is never named.
-SERVERS = ("iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory", "memory-db")
+SERVERS = (
+    "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory", "memory-db",
+    "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db",
+)
 CLIENT_CA_ENV = "LISTEN_TLS_CLIENT_CA_FILE"
 CLIENT_CA_ITEMS = [{"key": "ca.crt", "path": "ca.crt"}]
 
@@ -343,6 +353,16 @@ EXPECTED_CLIENT_AUTH = {server: "off" for server in SERVERS} | {
     # memory P8: the same, for the same reason.
     "memory-db": "required",
     "memory": "required",
+    # audit P7: the same. `audit-db`'s caller gate admits only CN `audit-caller`,
+    # so it must request a client certificate from the first call.
+    "audit-db": "required",
+    "audit": "required",
+    # agent-prompt and block P7 (#822 step 6): the same; the four are born
+    # `required` in the sync that first deploys them.
+    "agent-prompt-db": "required",
+    "agent-prompt": "required",
+    "block-db": "required",
+    "block": "required",
 }
 
 
@@ -456,12 +476,17 @@ def test_every_server_states_its_client_auth_and_stages_its_own_ca() -> None:
 # instead of going unpinned. No container in the render uses `envFrom`; one
 # that did could carry a hop this scan cannot see.
 CLIENT_HOPS = {
-    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "MEMORY", "NATS", "VALKEY"),
+    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "MEMORY", "BLOCK", "NATS", "VALKEY"),
     "iam": ("IAM_DB", "NATS"),
     "task": ("TASK_DB",),
     "project": ("PROJECT_DB",),
     "tag": ("TAG_DB",),
     "memory": ("MEMORY_DB", "TAG"),
+    # audit P7: `audit` dials its `-db` and the broker (the broker's third client).
+    "audit": ("AUDIT_DB", "NATS"),
+    # agent-prompt and block P7 (#822 step 6): each dials its `-db` alone.
+    "agent-prompt": ("AGENT_PROMPT_DB",),
+    "block": ("BLOCK_DB",),
 }
 # THE ONE CALLER THAT IS A JOB, NOT A DEPLOYMENT (plans/the-d35-seeder.md stage
 # 7). The seeder dials `project` once per Argo sync and presents
@@ -505,11 +530,15 @@ HOP_CA_SECRET = {
     "PROJECT": "project-tls",
     "TAG": "tag-tls",
     "MEMORY": "memory-tls",
+    "BLOCK": "block-tls",
     "IAM_DB": "iam-db-tls",
     "TASK_DB": "task-db-tls",
     "PROJECT_DB": "project-db-tls",
     "TAG_DB": "tag-db-tls",
     "MEMORY_DB": "memory-db-tls",
+    "AUDIT_DB": "audit-db-tls",
+    "AGENT_PROMPT_DB": "agent-prompt-db-tls",
+    "BLOCK_DB": "block-db-tls",
     "NATS": "nats-tls",
     "VALKEY": "valkey-tls",
 }
@@ -785,6 +814,8 @@ def test_the_rendered_client_hops_are_exactly_the_pinned_hops(rendered: list) ->
 
 
 
+
+
 def test_a_cache_hop_flipped_to_cleartext_names_its_hop(rendered: list) -> None:
     change = set_env("VALKEY_TLS_ENABLED", "0")
     assert client_identity_failures(mutated(rendered, "Deployment", "gateway", change)) == {
@@ -937,6 +968,17 @@ INGRESS_PEERS = {
     # `memory` joins tag's callers (`ResolveTags`).
     "memory-ingress": (50052, {"gateway"}),
     "memory-db-ingress": (50051, {"memory"}),
+    # audit P7: nothing calls `audit` over gRPC yet; it admits the gateway, its one
+    # future caller. `audit-db` admits its twin alone (ADR-0938).
+    "audit-ingress": (50052, {"gateway"}),
+    "audit-db-ingress": (50051, {"audit"}),
+    # agent-prompt and block P7 (#822 step 6): `block` admits the gateway (its B6
+    # dial); `agent-prompt` admits the gateway, its one future caller (AP6's
+    # optional hop, not stated yet). Each `-db` admits its twin alone (ADR-0938).
+    "agent-prompt-ingress": (50052, {"gateway"}),
+    "agent-prompt-db-ingress": (50051, {"agent-prompt"}),
+    "block-ingress": (50052, {"gateway"}),
+    "block-db-ingress": (50051, {"block"}),
 }
 
 
@@ -998,11 +1040,20 @@ def test_a_seeder_pod_without_its_label_names_the_peer(rendered: list) -> None:
 # the estate roots." Every non-archived repository of the yadgarhq organisation,
 # read with `gh repo list yadgarhq --json name,isArchived` on 2026-10-18; the
 # one archived repository, `deploy`, is left out. A repository created or
-# archived later is a values change, and this list moves with it.
+# archived later is a values change, and this list moves with it. The audit
+# co-deploy pin (yaadgaar #840 step 4, #822 step 6) adds the six module
+# repositories it deploys; the others created since 2026-10-18 are not declared
+# yet (their own values change).
 DECLARED_REPOSITORIES = (
     "actions",
+    "agent-prompt",
+    "agent-prompt-db",
     "argocd",
     "argocd-verify",
+    "audit",
+    "audit-db",
+    "block",
+    "block-db",
     "cache",
     "chart",
     "config",
