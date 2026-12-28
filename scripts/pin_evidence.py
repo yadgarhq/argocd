@@ -87,6 +87,41 @@ which is what merging the PR makes main.
    `pin_bump.write_files` for the target, and compares each file with the head
    byte for byte. A difference, or a regeneration that fails, FAILS an
    automatic head and WARNS on a human one.
+
+   ONE ACKNOWLEDGED EXCEPTION, THE CO-DEPLOY (yaadgaar #840 step 4, ADR-1861).
+   Some moves are closed in both directions: parent 0.69.0's closed root schema
+   refuses the `audit` values, and parent 0.70.5's `_validate` refuses the
+   values without them, so neither "pin, then values" nor "values, then pin"
+   passes. A HUMAN head may then change `spec.source.helm.valuesObject` beside
+   the pin move, and nothing else, when ALL of these hold
+   (`co_deploy_problem`):
+
+   - the PR's own `ACK_FILE` entry for this exact target carries
+     `"co_deploy": {"values_sha256": <64 hex>, "why": <non-empty>}`;
+   - `values_sha256` is `values_digest` of the HEAD `valuesObject`: sha256 of
+     its canonical JSON (sorted keys, no whitespace, UTF-8), parsed strictly
+     (no duplicate key, no merge key). Any later edit to the values changes it
+     and voids the ack; the failure prints the digest the head hashes to;
+   - the entry is not the base's entry for the target: a base-branch ack
+     opens nothing, as in step 4;
+   - outside `valuesObject`, the parsed head is the base with the pin moved.
+
+   An automatic head never gets the exception. The judge says CO-DEPLOY as a
+   warning, with the changed top-level value keys. Every later step runs:
+
+   - THE COMPARISON WITH DIFFERENT VALUES IS DEFINED AS "WHAT RUNS NOW AGAINST
+     WHAT THE MERGE DEPLOYS". E1 renders the base pin with the BASE values and
+     the target pin with the HEAD values (`pin_bump.check`'s
+     `base_application_text`), on exactly the `HELMS`. Both renders must exit
+     0: a failure is a FAILURE by name. The two helms must still agree per
+     side. Every object added, removed or changed, by the pin or by the
+     values, is a NEEDS-HUMAN reason that the same entry's `reasons` must name
+     (step 4). E3 and E4 read the target render, as on any pin.
+   - The three mechanical files are regenerated from the HEAD values at the
+     base pin, so `yadgar.yaml`, `chart_pin.json` and the K3 table are bound
+     to what `write_files` makes for the head values, byte for byte; a
+     difference WARNS, as on any human head.
+   - A downgrade with a co-deploy FAILS: E1 judges forward moves only.
 2. The direction. A prerelease or unreadable target: FAIL. A target lower than
    the base pin is a downgrade (a revert, plan section 6). `pin_bump.check` and
    `pin_dryrun.py` judge forward moves only, so a downgrade is not judged:
@@ -95,7 +130,8 @@ which is what merging the PR makes main.
    `install-helms` from get.helm.sh and checked against the sha256 below. A
    missing one: FAIL.
 4. E1, E3 and E4: `pin_bump.check`, the C1 classifier, unchanged. It renders
-   the base pin and the head pin with the HEAD `valuesObject` on both helms,
+   the base pin and the head pin with the HEAD `valuesObject` on both helms
+   (under step 1's co-deploy, the base pin with the BASE `valuesObject`),
    and its reasons carry the fail-closed rules of the C1 review: the two
    helms' per-object digests must agree at both pins, an env read whose key
    cannot be resolved is red, and an unpinnable or overridden `yadgar-*` crate
@@ -189,6 +225,7 @@ Tests: `scripts/tests/test_pin_evidence.py` (offline, in the
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import io
 import json
@@ -221,6 +258,12 @@ ACK_TARGET = re.compile(r"^(platform:)?[0-9]+\.[0-9]+\.[0-9]+$")
 PLATFORM_FILES = (*pb.OPERATOR_APPLICATIONS, pb.CHART_PIN)
 # The `why` the failure prints. Committed unchanged, it says nobody wrote what was checked: refused.
 ACK_WHY_PLACEHOLDER = "<what the reviewer checked, per reason>"
+# The co-deploy section's `why` the failure prints; refused when committed unchanged, as the one above.
+CO_DEPLOY_WHY_PLACEHOLDER = "<why these values must deploy in the same sync as this pin>"
+# An ack entry's optional co-deploy section (step 1's exception, yaadgaar #840): exactly these two keys.
+CO_DEPLOY = "co_deploy"
+CO_DEPLOY_FIELDS = ("values_sha256", "why")
+VALUES_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 E2_CONTEXT = "pin / kind-dryrun"
 # auto-pin posts E2 with a settled-dispatch App token; any argocd workflow's GITHUB_TOKEN posts as github-actions[bot] (yaadgaar #422).
 E2_CREATOR = "yadgarhq-settled-dispatch[bot]"
@@ -596,13 +639,21 @@ def base_file_if_any(repo: Path, path: str) -> bytes | None:
 
 
 def regenerated_differences(
-    repo: Path, target: str, *, base_of: Callable[[str], bytes] | None = None, write: Callable[[Path, str], None] | None = None
+    repo: Path,
+    target: str,
+    *,
+    base_of: Callable[[str], bytes] | None = None,
+    write: Callable[[Path, str], None] | None = None,
+    application: str | None = None,
 ) -> list[str]:
     """The pin files of the checkout `repo` that differ from what `pin_bump.write_files` makes for `target`.
 
     The tree holds the BASE's eight pin files (the three and the five operator Applications) and the checkout's
     two writers, nothing else, as `test_pin_bump_replay` builds it; `write_files` then moves it to `target` (helm
     v3.18.4 from `PIN_BUMP_HELMS`), the operator files only on a platform move (car C10). All eight are compared.
+    Under the co-deploy exception `application` is the HEAD `yadgar.yaml` at the BASE pin and is seeded in place of
+    the base's: `chart_pin.json`, the K3 table and `yadgar.yaml` are then bound to what `write_files` makes for the
+    head values, byte for byte, as a pin-only PR's are to the base values.
     """
     base_of = base_of or (lambda path: base_file(repo, path))
     write = write or pb.write_files
@@ -611,7 +662,8 @@ def regenerated_differences(
         tree = Path(scratch)
         for path in paths:
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
-            (tree / path).write_bytes(base_of(path))
+            seeded = application.encode() if application is not None and path == pb.APPLICATION else base_of(path)
+            (tree / path).write_bytes(seeded)
         for writer in WRITERS:
             shutil.copyfile(repo / "scripts" / "gates" / writer, tree / "scripts" / "gates" / writer)
         write(tree, target)
@@ -666,10 +718,118 @@ def parse_acknowledgements(text: str | None) -> dict[str, dict]:
             raise Refused(f"{ACK_FILE} entry target {entry['target']!r} is neither a pin X.Y.Z nor {ACK_PLATFORM_PREFIX}X.Y.Z")
         if entry["why"] == ACK_WHY_PLACEHOLDER:
             raise Refused(f"{ACK_FILE} entry for {entry['target']}: replace the placeholder why with what the reviewer checked")
+        if CO_DEPLOY in entry:
+            co_deploy_section_problem(entry)
         if entry["target"] in found:
             raise Refused(f"{ACK_FILE} names target {entry['target']} twice")
         found[entry["target"]] = entry
     return found
+
+
+def co_deploy_section_problem(entry: dict) -> None:
+    """Refuse a malformed `co_deploy` section: a mapping of exactly `CO_DEPLOY_FIELDS`, a lower-hex sha256 and a
+    non-empty string `why` that is not the placeholder (the blank rule of the entry's own `why`)."""
+    section, target = entry[CO_DEPLOY], entry["target"]
+    if not isinstance(section, dict) or set(section) != set(CO_DEPLOY_FIELDS):
+        raise Refused(f"{ACK_FILE} entry for {target}: {CO_DEPLOY} is a mapping of exactly {', '.join(CO_DEPLOY_FIELDS)}")
+    digest, why = section["values_sha256"], section["why"]
+    if not isinstance(digest, str) or not VALUES_SHA256.fullmatch(digest):
+        raise Refused(f"{ACK_FILE} entry for {target}: {CO_DEPLOY}.values_sha256 is 64 lower-case hex digits")
+    if not isinstance(why, str) or not why:
+        raise Refused(f"{ACK_FILE} entry for {target}: {CO_DEPLOY}.why is a non-empty string")
+    if why == CO_DEPLOY_WHY_PLACEHOLDER:
+        raise Refused(f"{ACK_FILE} entry for {target}: replace the placeholder {CO_DEPLOY}.why with why these values ride this pin")
+
+
+def application_document(text: str, side: str) -> dict:
+    """The `yadgar` Application, parsed as the gates parse it (`strict_load`: no duplicate key, no merge key)."""
+    try:
+        document = pb.gate("test_no_two_owners").strict_load(text)
+    except yaml.YAMLError as error:
+        raise Refused(f"the {side} {pb.APPLICATION} could not be parsed strictly: {error}") from error
+    if not isinstance(document, dict):
+        raise Refused(f"the {side} {pb.APPLICATION} is not a mapping")
+    return document
+
+
+def values_of(document: dict) -> dict:
+    """`spec.source.helm.valuesObject`, the one values input the renders read (`parent_values`)."""
+    values = (((document.get("spec") or {}).get("source") or {}).get("helm") or {}).get("valuesObject")
+    if not isinstance(values, dict):
+        raise Refused(f"{pb.APPLICATION} has no spec.source.helm.valuesObject mapping")
+    return values
+
+
+def values_digest(values: dict) -> str:
+    """sha256 of the canonical JSON of `values`: sorted keys, no whitespace, UTF-8. A value JSON cannot carry (a YAML
+    date, NaN) is refused rather than stringified, so two different values never share a digest."""
+    try:
+        canonical = json.dumps(values, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise Refused(f"the head valuesObject holds a value with no JSON form, so it has no digest: {error}") from error
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def without_values(document: dict) -> dict:
+    """`document` with `spec.source.helm.valuesObject` removed (a deep copy)."""
+    stripped = copy.deepcopy(document)
+    helm = ((stripped.get("spec") or {}).get("source") or {}).get("helm")
+    if isinstance(helm, dict):
+        helm.pop("valuesObject", None)
+    return stripped
+
+
+def co_deploy_problem(
+    pr: Pr, base_text: str, head_text: str, target: str, acks: dict[str, dict], base_acks: dict[str, dict]
+) -> tuple[str | None, list[str]]:
+    """`(why the exception does not open, changed top-level value keys)`; the problem is None when it opens.
+
+    STEP 1'S ONE EXCEPTION (yaadgaar #840 step 4, ADR-1861). A HUMAN pin PR may change `valuesObject` beside the pin
+    move, and nothing else, when the PR's OWN `ACK_FILE` entry for `target` carries `co_deploy` with the sha256 of
+    the HEAD `valuesObject` (`values_digest`) and a `why`. An automatic head never: it stays pin-only. An entry equal
+    to the base's entry for `target` is not this PR's and opens nothing (the `unacknowledged` rule). Outside
+    `valuesObject` the strictly parsed head must equal the base with the pin moved; comments and layout reach
+    neither helm nor Argo CD and are not judged. Any later edit to the values changes the digest and voids the ack.
+    """
+    if pr.automatic:
+        return f"an automatic pin PR ({pr.head_ref}) is pin-only; the co-deploy exception is for a human head", []
+    try:
+        base, head = application_document(base_text, "base"), application_document(head_text, "head")
+        moved = application_document(pb.rewrite_target_revision(base_text, target)[0], "base")
+        base_values, head_values = values_of(base), values_of(head)
+        digest = values_digest(head_values)
+    except (Refused, pb.Refused, ValueError) as refused:
+        return str(refused), []
+    if without_values(moved) != without_values(head):
+        return (
+            f"{pb.APPLICATION} differs from the base outside spec.source.helm.valuesObject beyond the one "
+            "targetRevision line; the co-deploy exception admits a valuesObject change only",
+            [],
+        )
+    keys = sorted(k for k in base_values.keys() | head_values.keys() if base_values.get(k, ...) != head_values.get(k, ...))
+    entry = acks.get(target)
+    wanted = {
+        "target": target,
+        "reasons": (entry or {}).get("reasons") or ["<every NEEDS-HUMAN reason E1 prints for this target>"],
+        "why": (entry or {}).get("why") or ACK_WHY_PLACEHOLDER,
+        CO_DEPLOY: {"values_sha256": digest, "why": ((entry or {}).get(CO_DEPLOY) or {}).get("why") or CO_DEPLOY_WHY_PLACEHOLDER},
+    }
+    commit = f"commit this entry to {ACK_FILE} in this PR: {json.dumps(wanted)}"
+    if entry is None:
+        return f"no {ACK_FILE} entry for {target} acknowledges a co-deploy; {commit}", keys
+    if base_acks.get(target) == entry:
+        return f"the {ACK_FILE} entry for {target} is already on the base, so it opens nothing here; {commit}", keys
+    section = entry.get(CO_DEPLOY)
+    if section is None:
+        return f"the {ACK_FILE} entry for {target} has no {CO_DEPLOY} section; {commit}", keys
+    if section["values_sha256"] != digest:
+        return (
+            f"the {ACK_FILE} entry for {target} acknowledges {CO_DEPLOY}.values_sha256 {section['values_sha256']}, but "
+            f"the head valuesObject hashes to {digest} (a stale or mismatched digest: the values changed after the "
+            f"ack); {commit}",
+            keys,
+        )
+    return None, keys
 
 
 def unacknowledged(target: str, reasons: list[str], acks: dict[str, dict], base_acks: dict[str, dict]) -> list[str]:
@@ -691,8 +851,10 @@ def evidence(
     net=None,
     repo: Path | None = None,
     base_of: Callable[[str], bytes | None] | None = None,
+    base_text: str | None = None,
 ) -> dict:
-    """E1, E3 and E4 by `pin_bump.check`: both pins rendered with the HEAD `valuesObject`.
+    """E1, E3 and E4 by `pin_bump.check`: both pins rendered with the HEAD `valuesObject`, or, under the co-deploy
+    exception (`base_text` given), the base pin with the BASE `valuesObject` and the target with the HEAD one.
 
     The tree is the merge checkout `repo` as it is, less `.git`, with `applications/yadgar.yaml` alone moved to the
     base pin, and the seed allowlist replaced by the BASE's copy (`base_of`, default `base_file_if_any`; removed when
@@ -712,7 +874,9 @@ def evidence(
         if seeds is not None:
             allowlist.parent.mkdir(parents=True, exist_ok=True)
             allowlist.write_bytes(seeds)
-        return pb.check(tree, target, net or pb.Net(), helms)
+        if base_text is None:
+            return pb.check(tree, target, net or pb.Net(), helms)
+        return pb.check(tree, target, net or pb.Net(), helms, base_application_text=base_text)
 
 
 def platform_evidence(
@@ -798,11 +962,11 @@ def judge(
     base_text: str,
     head_text: str,
     *,
-    evidence_of: Callable[[str, str, str, dict], dict],
+    evidence_of: Callable[..., dict],
     statuses_of: Callable[[str], list[dict]],
     helms: dict[str, str],
     changed: list[str],
-    regenerated_of: Callable[[str], list[str]],
+    regenerated_of: Callable[..., list[str]],
     acks: dict[str, dict] | None = None,
     base_acks: dict[str, dict] | None = None,
     e2_required: bool = E2_REQUIRED,
@@ -846,18 +1010,29 @@ def judge(
     pin, target = move
     outcome.notes.append(f"{kind} pin PR: targetRevision {pin} -> {target}")
 
-    if head_text != pb.rewrite_target_revision(base_text, target)[0]:
-        outcome.failures.append(
-            f"not a pin-only change: {pb.APPLICATION} differs from the base beyond the one targetRevision line "
-            "(a values change beside a pin move is a separate PR)"
+    co_deploy = head_text != pb.rewrite_target_revision(base_text, target)[0]
+    if co_deploy:
+        problem, keys = co_deploy_problem(pr, base_text, head_text, target, acks or {}, base_acks or {})
+        if problem:
+            outcome.failures.append(
+                f"not a pin-only change: {pb.APPLICATION} differs from the base beyond the one targetRevision line "
+                f"(a values change beside a pin move is a separate PR, unless a human head acknowledges a co-deploy): {problem}"
+            )
+            return outcome
+        outcome.warnings.append(
+            f"CO-DEPLOY (acknowledged in {ACK_FILE} for {target}): {pb.APPLICATION} changes valuesObject beside the pin "
+            f"move; changed top-level value keys: {', '.join(keys) or 'none (comments or layout only)'}. E1 renders the "
+            f"base pin {pin} with the BASE values and the target {target} with the HEAD values, so every difference "
+            "below is the pin and the values together"
         )
-        return outcome
     try:
         pb.decide(pin, target)
     except pb.Refused as refused:
         if pb.release(target) is not None and pb.release(pin) is not None:
             lower = f"target {target} is lower than the pin {pin}: a downgrade (a revert) is not judged by E1-E4"
-            (outcome.failures if pr.automatic else outcome.warnings).append(lower)
+            if co_deploy:
+                lower += "; a co-deploy is admitted only on a forward move, whose two renders E1 judges"
+            (outcome.failures if pr.automatic or co_deploy else outcome.warnings).append(lower)
         else:
             outcome.failures.append(str(refused))
         return outcome
@@ -869,7 +1044,8 @@ def judge(
     # Pin-only binds all three mechanical files, not `yadgar.yaml` alone: each must be what `pin_bump.write_files`
     # makes from the base for this target (yaadgaar #424 item 3). FAIL on an automatic head, WARN on a human one.
     try:
-        differs = regenerated_of(target)
+        # Under the co-deploy exception the seed is the HEAD values at the base pin (`regenerated_differences`).
+        differs = regenerated_of(target, pb.rewrite_target_revision(head_text, pin)[0]) if co_deploy else regenerated_of(target)
         problem = (
             f"not the regenerated pin: {', '.join(differs)} differ(s) from what `pin_bump.write_files` makes from the base for {target}"
             if differs
@@ -881,7 +1057,19 @@ def judge(
         (outcome.failures if pr.automatic else outcome.warnings).append(problem)
     else:
         outcome.notes.append(f"{', '.join(pb.MECHANICAL_FILES)} are the regenerated ones for {target}, byte for byte")
-    found = evidence_of(head_text, pin, target, {version: helms[version] for version in HELMS})
+    judged_helms = {version: helms[version] for version in HELMS}
+    if co_deploy:
+        # Both renders must exit 0, each with its own values: a failure here is a FAILURE by name, never a skip.
+        try:
+            found = evidence_of(head_text, pin, target, judged_helms, base_text)
+        except Exception as error:  # noqa: BLE001  (any render or registry failure fails the co-deploy)
+            outcome.failures.append(
+                f"CO-DEPLOY: E1 could not render the base pin {pin} with the base values and the target {target} with the "
+                f"head values ({type(error).__name__}: {error})"
+            )
+            return outcome
+    else:
+        found = evidence_of(head_text, pin, target, judged_helms)
     outcome.evidence = found
     # Car C10: a target whose chart moved `platform` moves all five operator Applications with the pin, on any head.
     # A FAILURE, not a NEEDS-HUMAN reason: no acknowledgement may leave an operator on the old platform.
@@ -934,7 +1122,11 @@ def needs_human(
     outcome.failures += [f"NEEDS-HUMAN: {reason}" for reason in open_reasons]
     outcome.warnings += [f"NEEDS-HUMAN (acknowledged in {ACK_FILE}): {r}" for r in reasons if r not in open_reasons]
     if open_reasons and not pr.automatic:
-        entry = json.dumps({"target": key, "reasons": reasons, "why": ACK_WHY_PLACEHOLDER})
+        wanted = {"target": key, "reasons": reasons, "why": ACK_WHY_PLACEHOLDER}
+        if CO_DEPLOY in acks.get(key, {}):
+            # A co-deploy's entry keeps its section, or the rewrite would close step 1's exception again.
+            wanted[CO_DEPLOY] = acks[key][CO_DEPLOY]
+        entry = json.dumps(wanted)
         if key not in acks:
             how = f"commits this entry to {ACK_FILE} in this PR"
         elif base_acks.get(key) == acks[key]:
@@ -1121,11 +1313,15 @@ def main(argv: list[str] | None = None) -> int:
             pr,
             base_text,
             head_text,
-            evidence_of=lambda head_text, pin, target, found: evidence(head_text, pin, target, found, repo=arguments.repo),
+            evidence_of=lambda head_text, pin, target, found, base_values=None: evidence(
+                head_text, pin, target, found, repo=arguments.repo, base_text=base_values
+            ),
             statuses_of=lambda sha: statuses(pr.repository, sha),
             helms=pb.discover_helms(),
             changed=changed,
-            regenerated_of=lambda target: regenerated_differences(arguments.repo, target),
+            regenerated_of=lambda target, application=None: regenerated_differences(
+                arguments.repo, target, application=application
+            ),
             acks=acknowledgements(arguments.repo / ACK_FILE),
             base_acks=parse_acknowledgements(base_ack_text(arguments.repo)),
             platform_texts=platform_texts(arguments.repo),
