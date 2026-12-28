@@ -104,7 +104,11 @@ which is what merging the PR makes main.
      and voids the ack; the failure prints the digest the head hashes to;
    - the entry is not the base's entry for the target: a base-branch ack
      opens nothing, as in step 4;
-   - outside `valuesObject`, the parsed head is the base with the pin moved.
+   - outside `valuesObject`, the parsed head is the base with the pin moved,
+     compared as canonical JSON, so `true`, `1` and `1.0` differ (`canonical`);
+   - the head `valuesObject` holds no plain scalar that PyYAML and Go
+     sigs.k8s.io/yaml read apart: base 60 (`1:30`) or `0o17`
+     (`ambiguous_scalars`); quoted, both read a string.
 
    An automatic head never gets the exception. The judge says CO-DEPLOY as a
    warning, with the changed top-level value keys. Every later step runs:
@@ -264,6 +268,9 @@ CO_DEPLOY_WHY_PLACEHOLDER = "<why these values must deploy in the same sync as t
 CO_DEPLOY = "co_deploy"
 CO_DEPLOY_FIELDS = ("values_sha256", "why")
 VALUES_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# Plain scalars PyYAML (YAML 1.1, these gates) and Go sigs.k8s.io/yaml (Argo CD) read apart (argocd#350 review):
+# base 60 (`1:30` is 90 here, a string there) and `0o17` (a string here, 15 there). Refused in co-deploy values.
+AMBIGUOUS_SCALAR = re.compile(r"^[-+]?(?:[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?|0o[0-7_]+)$")
 E2_CONTEXT = "pin / kind-dryrun"
 # auto-pin posts E2 with a settled-dispatch App token; any argocd workflow's GITHUB_TOKEN posts as github-actions[bot] (yaadgaar #422).
 E2_CREATOR = "yadgarhq-settled-dispatch[bot]"
@@ -760,6 +767,48 @@ def values_of(document: dict) -> dict:
     return values
 
 
+def canonical(value) -> str:
+    """Canonical JSON of `value`: sorted keys, no whitespace, UTF-8. TYPE-STRICT (argocd#350 review): `true`, `1`
+    and `1.0` encode differently, where Python's `==` calls them equal. A value with no JSON form is refused."""
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as error:
+        raise Refused(f"{pb.APPLICATION} holds a value with no JSON form, so it cannot be compared: {error}") from error
+
+
+def ambiguous_scalars(text: str) -> list[str]:
+    """`path: scalar` for each plain scalar (key or value) under `spec.source.helm.valuesObject` that two YAML
+    readers read apart (`AMBIGUOUS_SCALAR`). Quoted scalars are strings to both and are not named."""
+    try:
+        node = yaml.compose(text, Loader=pb.gate("test_no_two_owners").StrictLoader)
+    except yaml.YAMLError as error:
+        raise Refused(f"{pb.APPLICATION} could not be composed: {error}") from error
+    for key in ("spec", "source", "helm", "valuesObject"):
+        if not isinstance(node, yaml.MappingNode):
+            return []
+        node = next((v for k, v in node.value if isinstance(k, yaml.ScalarNode) and k.value == key), None)
+    found: list[str] = []
+
+    def plain(scalar) -> bool:
+        return isinstance(scalar, yaml.ScalarNode) and scalar.style is None and bool(AMBIGUOUS_SCALAR.fullmatch(scalar.value))
+
+    def walk(current, path: str) -> None:
+        if isinstance(current, yaml.MappingNode):
+            for k, v in current.value:
+                name = f"{path}.{k.value}" if isinstance(k, yaml.ScalarNode) else f"{path}.<key>"
+                if plain(k):
+                    found.append(f"{name} (key): {k.value}")
+                walk(v, name)
+        elif isinstance(current, yaml.SequenceNode):
+            for i, item in enumerate(current.value):
+                walk(item, f"{path}[{i}]")
+        elif plain(current):
+            found.append(f"{path}: {current.value}")
+
+    walk(node, "valuesObject")
+    return found
+
+
 def values_digest(values: dict) -> str:
     """sha256 of the canonical JSON of `values`: sorted keys, no whitespace, UTF-8. A value JSON cannot carry (a YAML
     date, NaN) is refused rather than stringified, so two different values never share a digest."""
@@ -800,13 +849,27 @@ def co_deploy_problem(
         digest = values_digest(head_values)
     except (Refused, pb.Refused, ValueError) as refused:
         return str(refused), []
-    if without_values(moved) != without_values(head):
+    try:
+        ambiguous = ambiguous_scalars(head_text)
+        outside_differs = canonical(without_values(moved)) != canonical(without_values(head))
+        keys = sorted(
+            k for k in base_values.keys() | head_values.keys()
+            if k not in base_values or k not in head_values or canonical(base_values[k]) != canonical(head_values[k])
+        )
+    except Refused as refused:
+        return str(refused), []
+    if ambiguous:
+        return (
+            f"the head valuesObject holds plain scalars that PyYAML and Go sigs.k8s.io/yaml (Argo CD) read apart, base 60 "
+            f"or 0o octal: {'; '.join(ambiguous)}; quote each one, so both read the same string",
+            [],
+        )
+    if outside_differs:
         return (
             f"{pb.APPLICATION} differs from the base outside spec.source.helm.valuesObject beyond the one "
             "targetRevision line; the co-deploy exception admits a valuesObject change only",
             [],
         )
-    keys = sorted(k for k in base_values.keys() | head_values.keys() if base_values.get(k, ...) != head_values.get(k, ...))
     entry = acks.get(target)
     wanted = {
         "target": target,

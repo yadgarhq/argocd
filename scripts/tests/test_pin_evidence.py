@@ -2243,3 +2243,69 @@ def test_regenerated_differences_seeds_the_given_application(tmp_path: Path) -> 
 
     pe.regenerated_differences(head, TARGET, base_of=lambda path: f"base {path}".encode(), write=write, application="head values at the pin")
     assert seen["application"] == "head values at the pin"
+
+
+# ── argocd#350 review: type-strict comparison, and scalars two YAML readers read apart ──
+
+
+def ack_for(head: str) -> dict:
+    return co_ack(digest=canonical_digest(head))
+
+
+def iam_autoscaling(head: str, new: str) -> str:
+    """`head` with the iam block's `autoscaling: { enabled: true }` line replaced by `new`."""
+    start = head.index("        iam:\n")
+    old = "          autoscaling: { enabled: true }\n"
+    at = head.index(old, start)
+    return head[:at] + new + head[at + len(old):]
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        pytest.param("      selfHeal: true\n", "      selfHeal: 1\n", id="selfHeal-1"),
+        pytest.param("      selfHeal: true\n", "      selfHeal: 1.0\n", id="selfHeal-1.0"),
+        pytest.param("      limit: 6\n", "      limit: 6.0\n", id="retry-limit-6.0"),
+    ],
+)
+def test_a_type_only_change_outside_the_values_fails_with_a_valid_ack(old: str, new: str) -> None:
+    assert BASE.count(old) == 1, "the fixture edit no longer matches applications/yadgar.yaml"
+    head = CO_HEAD.replace(old, new, 1)
+    outcome, calls, _ = co_judge(head, acks=ack_for(head))
+    assert not outcome.passed and calls == [], outcome.warnings
+    assert any("outside" in f and "valuesObject" in f for f in outcome.failures), outcome.failures
+
+
+def test_a_type_only_values_change_is_named_in_the_changed_keys() -> None:
+    head = iam_autoscaling(CO_HEAD, "          autoscaling: { enabled: 1 }\n")
+    outcome, _, _ = co_judge(head, acks=ack_for(head))
+    assert outcome.passed, outcome.failures
+    told = [w for w in outcome.warnings if w.startswith("CO-DEPLOY")]
+    assert "changed top-level value keys: gateway, iam" in told[0], told
+
+
+def test_equal_values_written_as_different_yaml_still_pass() -> None:
+    head = iam_autoscaling(CO_HEAD, "          autoscaling:\n            enabled: true\n")
+    assert canonical_digest(head) == canonical_digest(CO_HEAD)
+    outcome, _, _ = co_judge(head)
+    assert outcome.passed, outcome.failures
+    assert any("changed top-level value keys: gateway." in w for w in outcome.warnings), outcome.warnings
+
+
+@pytest.mark.parametrize("scalar", ["1:30", "-1:30", "190:20:30.15", "0o17", "+0o17"])
+def test_a_plain_scalar_two_yaml_readers_read_apart_is_refused_in_the_head_values(scalar: str) -> None:
+    head = CO_HEAD.replace("        gateway:\n", f"        gateway:\n          window: {scalar}\n", 1)
+    outcome, calls, _ = co_judge(head, acks=ack_for(head))
+    assert not outcome.passed and calls == []
+    assert any(scalar in f and "gateway.window" in f for f in outcome.failures), outcome.failures
+
+
+@pytest.mark.parametrize("scalar", ['"1:30"', "'0o17'", "130", "0x1F", "1.30"])
+def test_a_quoted_or_unambiguous_scalar_passes(scalar: str) -> None:
+    head = CO_HEAD.replace("        gateway:\n", f"        gateway:\n          window: {scalar}\n", 1)
+    outcome, _, _ = co_judge(head, acks=ack_for(head))
+    assert outcome.passed, outcome.failures
+
+
+def test_todays_values_hold_no_scalar_two_yaml_readers_read_apart() -> None:
+    assert pe.ambiguous_scalars(BASE) == []
