@@ -476,7 +476,9 @@ def test_every_server_states_its_client_auth_and_stages_its_own_ca() -> None:
 # instead of going unpinned. No container in the render uses `envFrom`; one
 # that did could carry a hop this scan cannot see.
 CLIENT_HOPS = {
-    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "MEMORY", "BLOCK", "NATS", "VALKEY"),
+    # agent-prompt P7 (#822 step 3 (ii)): the gateway's seventh gRPC hop,
+    # AGENT_PROMPT, once `gateway.agentPrompt` is stated (gateway AP6).
+    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "MEMORY", "BLOCK", "AGENT_PROMPT", "NATS", "VALKEY"),
     "iam": ("IAM_DB", "NATS"),
     "task": ("TASK_DB",),
     "project": ("PROJECT_DB",),
@@ -531,6 +533,7 @@ HOP_CA_SECRET = {
     "TAG": "tag-tls",
     "MEMORY": "memory-tls",
     "BLOCK": "block-tls",
+    "AGENT_PROMPT": "agent-prompt-tls",
     "IAM_DB": "iam-db-tls",
     "TASK_DB": "task-db-tls",
     "PROJECT_DB": "project-db-tls",
@@ -982,8 +985,8 @@ INGRESS_PEERS = {
     "audit-ingress": (50052, {"gateway"}),
     "audit-db-ingress": (50051, {"audit"}),
     # agent-prompt and block P7 (#822 step 6): `block` admits the gateway (its B6
-    # dial); `agent-prompt` admits the gateway, its one future caller (AP6's
-    # optional hop, not stated yet). Each `-db` admits its twin alone (ADR-0938).
+    # dial); `agent-prompt` admits the gateway (its AP6 dial, stated by #822
+    # step 3 (ii)). Each `-db` admits its twin alone (ADR-0938).
     "agent-prompt-ingress": (50052, {"gateway"}),
     "agent-prompt-db-ingress": (50051, {"agent-prompt"}),
     "block-ingress": (50052, {"gateway"}),
