@@ -2457,16 +2457,25 @@ def audits(head: list, old_modules: dict, new_modules: dict, net: Net, seeds: Se
     return boot, migrations
 
 
-def check(repo: Path, target: str, net: Net, helms: dict[str, str]) -> dict:
-    """The evidence for moving `repo`'s pin to `target`: E1, E3, E4, the module table and the commit range."""
+def check(repo: Path, target: str, net: Net, helms: dict[str, str], *, base_application_text: str | None = None) -> dict:
+    """The evidence for moving `repo`'s pin to `target`: E1, E3, E4, the module table and the commit range.
+
+    Both pins are rendered with `repo`'s `valuesObject`, unless `base_application_text` is given: then the base pin
+    is rendered from that text (its own values, at the same pin) and the target from `repo`'s. Only pin-evidence's
+    acknowledged co-deploy passes it (`pin_evidence.co_deploy_problem`); E1 then compares what runs now with what
+    the merge deploys, pin and values together.
+    """
     application_text = (repo / APPLICATION).read_text()
     pin = current_pin(application_text)
     decide(pin, target)
     if not helms:
         raise Refused("no helm found")
+    base_text = application_text if base_application_text is None else base_application_text
+    if current_pin(base_text) != pin:
+        raise Refused(f"the base Application pins {current_pin(base_text)}, not the base pin {pin}")
     old_modules, new_modules = modules_of(net.chart_yaml(pin)), modules_of(net.chart_yaml(target))
     renders = {
-        label: (render(application_text, pin, binary), render(application_text, target, binary))
+        label: (render(base_text, pin, binary), render(application_text, target, binary))
         for label, binary in sorted(helms.items())
     }
     verdict = classify(renders, old_modules, new_modules, net.ghcr_digest)

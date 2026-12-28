@@ -9047,3 +9047,17 @@ with trusted headers.
 sync off, restore the three dumps from step 6, revert the A2, A1 and PX9 merges,
 sync, remove the KEDA pause. A revert alone does not work: the older store
 binaries refuse to boot against migrations 8 and 9.
+
+## pin-evidence admits an acknowledged co-deploy (yaadgaar #840 step 4, ADR-1861)
+
+This amends the PX8 note above: a human pin PR may change
+`spec.source.helm.valuesObject` beside the pin move. Automatic heads and
+unacknowledged human heads stay pin-only. The PR's own new entry in
+`scripts/pin_needs_human_ack.json` for the exact target carries
+`"co_deploy": {"values_sha256": "<64 hex>", "why": "<text>"}`. Take the
+digest from the pin-evidence failure. A later values edit voids it.
+Nothing outside `valuesObject` may change. E1 renders the base pin with the
+base values and the target with the head values. Every difference needs its
+reason in the same entry. The full rule is step 1 of the
+`scripts/pin_evidence.py` docstring. E2 stays advisory: run the ADR-0881
+hand dry run. Rollback: revert; step 1 is pin-only again.

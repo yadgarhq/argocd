@@ -1978,3 +1978,334 @@ def test_an_ack_target_of_non_ascii_digits_is_refused(tmp_path: Path) -> None:
 def test_a_release_of_non_ascii_digits_is_no_release() -> None:
     assert pb.release("١.٢.٣") is None
     assert pb.release("1.2.3") == (1, 2, 3) and pb.release("v0.2.17") == (0, 2, 17)
+
+
+# ── the acknowledged co-deploy exception to step 1 (yaadgaar #840 step 4, ADR-1861) ──
+#
+# A HUMAN pin PR may change `valuesObject` beside the pin move only when its own, new `ACK_FILE` entry for the
+# target carries `co_deploy: {values_sha256, why}`, the digest being that of the HEAD `valuesObject`. E1 then
+# renders the base pin with the BASE values and the target pin with the HEAD values. An automatic head stays
+# pin-only.
+
+CO_REASONS = ["apps/Deployment//gateway: field spec.template.spec.containers[0].env changed; only a workload's container image may change"]
+CO_EVIDENCE = {**ACCEPT, "accept": False, "reasons": list(CO_REASONS)}
+CO_HEAD = moved(BASE.replace(*ENV_CHANGE, 1))
+
+
+def canonical_digest(text: str) -> str:
+    """The digest the exception binds, computed here without `pin_evidence`: sha256 of the canonical JSON of the
+    `valuesObject` (sorted keys, no whitespace, UTF-8)."""
+    values = yaml.safe_load(text)["spec"]["source"]["helm"]["valuesObject"]
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def co_ack(
+    target: str = TARGET, digest: str | None = None, why: str = "audit and audit-db must sync with the pin", reasons=None
+) -> dict:
+    entry = {
+        "target": target,
+        "reasons": list(CO_REASONS if reasons is None else reasons),
+        "why": "the gateway env change read by hand",
+        "co_deploy": {"values_sha256": canonical_digest(CO_HEAD) if digest is None else digest, "why": why},
+    }
+    return {target: entry}
+
+
+def co_judge(head: str = CO_HEAD, *, pr_event: str = "event-human.json", acks=None, base_acks=None, evidence=None,
+             base: str = BASE, differs=(), render_error: Exception | None = None):
+    calls: list = []
+    seeds: list = []
+
+    def evidence_of(head_text, pin, target, found, *base_values):
+        calls.append({"head": head_text, "pin": pin, "target": target, "base": base_values})
+        if render_error is not None:
+            raise render_error
+        return copy.deepcopy(CO_EVIDENCE if evidence is None else evidence)
+
+    def regenerated_of(target, *seed):
+        seeds.append(seed)
+        return list(differs)
+
+    outcome = pe.judge(
+        pe.pr_of(event(pr_event)), base, head, evidence_of=evidence_of, statuses_of=lambda sha: [green_status()],
+        helms=HELMS, changed=list(pb.MECHANICAL_FILES), regenerated_of=regenerated_of,
+        acks=co_ack() if acks is None else acks, base_acks={} if base_acks is None else base_acks,
+    )
+    return outcome, calls, seeds
+
+
+def test_the_co_deploy_fixture_changes_the_values_only() -> None:
+    assert ENV_CHANGE[0] in BASE, "the fixture edit no longer matches applications/yadgar.yaml"
+    assert CO_HEAD != moved(), "the co-deploy head must differ from the pin-only head"
+
+
+def test_a_co_deploy_with_a_matching_ack_passes_and_says_so() -> None:
+    outcome, calls, _ = co_judge()
+    assert outcome.passed, outcome.failures
+    told = [w for w in outcome.warnings if w.startswith("CO-DEPLOY")]
+    assert told, outcome.warnings
+    assert "changed top-level value keys: gateway" in told[0], told
+    assert len(calls) == 1, "E1 runs under the exception"
+
+
+def test_the_digest_is_the_canonical_json_of_the_head_values() -> None:
+    assert pe.values_digest(pe.values_of(pe.application_document(CO_HEAD, "head"))) == canonical_digest(CO_HEAD)
+    assert canonical_digest(CO_HEAD) != canonical_digest(BASE)
+
+
+@pytest.mark.parametrize(
+    "digest",
+    [
+        pytest.param("0" * 64, id="wrong"),
+        pytest.param(canonical_digest(BASE), id="the-base-values"),
+        pytest.param(canonical_digest(moved(BASE.replace(*ENV_CHANGE, 1).replace("NEW_KEY", "OTHER_KEY"))), id="stale"),
+    ],
+)
+def test_a_stale_or_mismatched_digest_fails_before_any_render(digest: str) -> None:
+    outcome, calls, _ = co_judge(acks=co_ack(digest=digest))
+    assert not outcome.passed
+    told = "\n".join(outcome.failures)
+    assert "not a pin-only change" in told and "values_sha256" in told, told
+    assert canonical_digest(CO_HEAD) in told, "the failure names the digest the head values hash to"
+    assert calls == [], "a refused co-deploy renders nothing"
+
+
+def test_an_edit_to_the_values_after_the_ack_voids_it() -> None:
+    edited = CO_HEAD.replace("NEW_KEY", "NEWER_KEY", 1)
+    outcome, calls, _ = co_judge(edited)
+    assert not outcome.passed and calls == [], outcome.failures
+
+
+def test_an_automatic_head_with_a_values_change_still_fails_with_an_ack() -> None:
+    outcome, calls, _ = co_judge(pr_event="event-auto.json")
+    assert not outcome.passed
+    assert any("not a pin-only change" in f for f in outcome.failures), outcome.failures
+    assert any("automatic" in f for f in outcome.failures), outcome.failures
+    assert calls == []
+
+
+def test_an_ack_for_another_target_does_not_open_the_exception() -> None:
+    outcome, calls, _ = co_judge(acks=co_ack(target="98.0.0"))
+    assert not outcome.passed and calls == []
+    assert any("not a pin-only change" in f for f in outcome.failures), outcome.failures
+
+
+def test_a_base_branch_ack_alone_does_not_open_the_exception() -> None:
+    outcome, calls, _ = co_judge(acks=co_ack(), base_acks=co_ack())
+    assert not outcome.passed and calls == []
+    assert any("already on the base" in f for f in outcome.failures), outcome.failures
+
+
+def test_an_ack_with_no_co_deploy_section_does_not_open_the_exception() -> None:
+    plain = {TARGET: {k: v for k, v in co_ack()[TARGET].items() if k != "co_deploy"}}
+    outcome, calls, _ = co_judge(acks=plain)
+    assert not outcome.passed and calls == []
+
+
+def test_no_ack_fails_and_prints_the_entry_to_commit() -> None:
+    outcome, calls, _ = co_judge(acks={})
+    assert not outcome.passed and calls == []
+    told = "\n".join(outcome.failures)
+    entry = json.loads(told[told.index("{"):told.rindex("}") + 1])
+    assert entry["target"] == TARGET
+    assert entry["co_deploy"]["values_sha256"] == canonical_digest(CO_HEAD), entry
+
+
+@pytest.mark.parametrize("why", ["", pe.CO_DEPLOY_WHY_PLACEHOLDER])
+def test_a_blank_or_placeholder_co_deploy_why_is_refused(tmp_path: Path, why: str) -> None:
+    path = tmp_path / "ack.json"
+    path.write_text(json.dumps([co_ack(why=why)[TARGET]]))
+    with pytest.raises(pe.Refused):
+        pe.acknowledgements(path)
+
+
+@pytest.mark.parametrize(
+    "co_deploy",
+    [
+        pytest.param("yes", id="not-a-mapping"),
+        pytest.param({"why": "w"}, id="no-digest"),
+        pytest.param({"values_sha256": "A" * 64, "why": "w"}, id="digest-not-lower-hex"),
+        pytest.param({"values_sha256": "0" * 63, "why": "w"}, id="digest-too-short"),
+        pytest.param({"values_sha256": "0" * 64, "why": ["w"]}, id="why-not-a-string"),
+        pytest.param({"values_sha256": "0" * 64, "why": "w", "more": 1}, id="an-unknown-key"),
+        pytest.param({}, id="empty"),
+    ],
+)
+def test_a_malformed_co_deploy_section_is_refused(tmp_path: Path, co_deploy) -> None:
+    path = tmp_path / "ack.json"
+    path.write_text(json.dumps([{**co_ack()[TARGET], "co_deploy": co_deploy}]))
+    with pytest.raises(pe.Refused):
+        pe.acknowledgements(path)
+
+
+def test_a_well_formed_co_deploy_section_parses(tmp_path: Path) -> None:
+    path = tmp_path / "ack.json"
+    path.write_text(json.dumps([co_ack()[TARGET]]))
+    assert pe.acknowledgements(path) == co_ack()
+
+
+def test_a_change_outside_the_values_fails_even_with_a_matching_ack() -> None:
+    assert "      limit: 6\n" in BASE, "the fixture edit no longer matches applications/yadgar.yaml"
+    head = CO_HEAD.replace("      limit: 6\n", "      limit: 5\n", 1)
+    outcome, calls, _ = co_judge(head)
+    assert not outcome.passed and calls == []
+    assert any("outside" in f and "valuesObject" in f for f in outcome.failures), outcome.failures
+
+
+def test_a_duplicate_key_in_the_head_values_is_refused() -> None:
+    head = CO_HEAD.replace("        gateway:\n", "        gateway: {}\n        gateway:\n", 1)
+    outcome, calls, _ = co_judge(head)
+    assert not outcome.passed and calls == []
+
+
+def test_under_the_exception_e1_gets_the_base_text_and_regeneration_the_head_values_at_the_base_pin() -> None:
+    outcome, calls, seeds = co_judge()
+    assert outcome.passed, outcome.failures
+    assert calls[0]["base"] == (BASE,), "E1 renders the base pin with the BASE values"
+    assert calls[0]["head"] == CO_HEAD and calls[0]["pin"] == PIN and calls[0]["target"] == TARGET
+    assert seeds == [(moved(CO_HEAD, PIN),)], "the mechanical files regenerate from the HEAD values"
+
+
+def test_a_pin_only_pr_keeps_the_old_calls() -> None:
+    outcome, calls, seeds = co_judge(moved(), acks={}, evidence=ACCEPT)
+    assert outcome.passed, outcome.failures
+    assert calls[0]["base"] == () and seeds == [()]
+    assert not any(w.startswith("CO-DEPLOY") for w in outcome.warnings)
+
+
+def test_every_e1_reason_still_needs_its_ack_under_the_exception() -> None:
+    two = {**CO_EVIDENCE, "reasons": [*CO_REASONS, "object added: apps/Deployment//audit"]}
+    outcome, _, _ = co_judge(evidence=two)
+    assert not outcome.passed
+    assert "NEEDS-HUMAN: object added: apps/Deployment//audit" in outcome.failures, outcome.failures
+    told = "\n".join(outcome.failures)
+    entry = json.loads(told[told.index("{"):told.rindex("}") + 1])
+    assert entry["co_deploy"] == co_ack()[TARGET]["co_deploy"], "the printed entry keeps the co-deploy section"
+
+
+def test_regenerated_files_that_differ_still_warn_under_the_exception() -> None:
+    outcome, _, _ = co_judge(differs=[pb.TABLE])
+    assert outcome.passed and any(pb.TABLE in w and "regenerated" in w for w in outcome.warnings), outcome.warnings
+
+
+def test_a_render_failure_under_the_exception_fails_by_name() -> None:
+    outcome, _, _ = co_judge(render_error=pb.Refused("helm template exited 1: values don't meet the schema"))
+    assert not outcome.passed
+    assert any("CO-DEPLOY" in f and "values don't meet" in f for f in outcome.failures), outcome.failures
+
+
+def test_a_downgrade_under_the_exception_fails() -> None:
+    base = moved(target="99.9.9")
+    head = moved(BASE.replace(*ENV_CHANGE, 1), "99.0.0")
+    outcome, calls, _ = co_judge(head, base=base, acks=co_ack())
+    assert not outcome.passed and calls == []
+    assert any("downgrade" in f for f in outcome.failures), outcome.failures
+
+
+def test_both_renders_are_taken_with_their_own_values(monkeypatch) -> None:
+    """Through `pe.evidence` and `pin_bump.check`: the base pin is rendered from the BASE text, the target pin from the
+    HEAD text, on both helms."""
+    sources = gateway_sources(with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.17"))
+    charts = {PIN: chart("0.12.10"), TARGET: chart("0.12.11")}
+    seen: list = []
+
+    def render(application_text, version, binary):
+        seen.append((application_text, version, binary))
+        return gateway_render("0.12.10") if version == PIN else gateway_render("0.12.11")
+
+    monkeypatch.setattr(pb, "render", render)
+    pe.evidence(CO_HEAD, PIN, TARGET, HELMS, net=FakeNet(sources, charts), base_of=lambda path: None, base_text=BASE)
+    assert sorted(seen) == sorted(
+        [(BASE, PIN, binary) for binary in HELMS.values()] + [(moved(CO_HEAD, PIN), TARGET, binary) for binary in HELMS.values()]
+    ), seen
+
+
+def test_check_refuses_a_base_text_at_another_pin(monkeypatch) -> None:
+    sources = gateway_sources(with_cargo(tree("e3-old"), "v0.2.17"), with_cargo(tree("e3-old"), "v0.2.17"))
+    charts = {PIN: chart("0.12.10"), TARGET: chart("0.12.11")}
+    monkeypatch.setattr(pb, "render", lambda text, version, binary: gateway_render("0.12.10"))
+    with pytest.raises(pb.Refused):
+        pe.evidence(CO_HEAD, PIN, TARGET, HELMS, net=FakeNet(sources, charts), base_of=lambda path: None,
+                    base_text=moved(target="0.1.0"))
+
+
+def test_regenerated_differences_seeds_the_given_application(tmp_path: Path) -> None:
+    head = tmp_path / "head"
+    for path in pb.pin_files(platform_moved=True):
+        (head / path).parent.mkdir(parents=True, exist_ok=True)
+        (head / path).write_text(f"base {path}")
+    for writer in pe.WRITERS:
+        (head / "scripts" / "gates" / writer).write_text(f"# {writer}")
+    seen: dict = {}
+
+    def write(tree: Path, target: str) -> None:
+        seen["application"] = (tree / pb.APPLICATION).read_text()
+
+    pe.regenerated_differences(head, TARGET, base_of=lambda path: f"base {path}".encode(), write=write, application="head values at the pin")
+    assert seen["application"] == "head values at the pin"
+
+
+# ── argocd#350 review: type-strict comparison, and scalars two YAML readers read apart ──
+
+
+def ack_for(head: str) -> dict:
+    return co_ack(digest=canonical_digest(head))
+
+
+def iam_autoscaling(head: str, new: str) -> str:
+    """`head` with the iam block's `autoscaling: { enabled: true }` line replaced by `new`."""
+    start = head.index("        iam:\n")
+    old = "          autoscaling: { enabled: true }\n"
+    at = head.index(old, start)
+    return head[:at] + new + head[at + len(old):]
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        pytest.param("      selfHeal: true\n", "      selfHeal: 1\n", id="selfHeal-1"),
+        pytest.param("      selfHeal: true\n", "      selfHeal: 1.0\n", id="selfHeal-1.0"),
+        pytest.param("      limit: 6\n", "      limit: 6.0\n", id="retry-limit-6.0"),
+    ],
+)
+def test_a_type_only_change_outside_the_values_fails_with_a_valid_ack(old: str, new: str) -> None:
+    assert BASE.count(old) == 1, "the fixture edit no longer matches applications/yadgar.yaml"
+    head = CO_HEAD.replace(old, new, 1)
+    outcome, calls, _ = co_judge(head, acks=ack_for(head))
+    assert not outcome.passed and calls == [], outcome.warnings
+    assert any("outside" in f and "valuesObject" in f for f in outcome.failures), outcome.failures
+
+
+def test_a_type_only_values_change_is_named_in_the_changed_keys() -> None:
+    head = iam_autoscaling(CO_HEAD, "          autoscaling: { enabled: 1 }\n")
+    outcome, _, _ = co_judge(head, acks=ack_for(head))
+    assert outcome.passed, outcome.failures
+    told = [w for w in outcome.warnings if w.startswith("CO-DEPLOY")]
+    assert "changed top-level value keys: gateway, iam" in told[0], told
+
+
+def test_equal_values_written_as_different_yaml_still_pass() -> None:
+    head = iam_autoscaling(CO_HEAD, "          autoscaling:\n            enabled: true\n")
+    assert canonical_digest(head) == canonical_digest(CO_HEAD)
+    outcome, _, _ = co_judge(head)
+    assert outcome.passed, outcome.failures
+    assert any("changed top-level value keys: gateway." in w for w in outcome.warnings), outcome.warnings
+
+
+@pytest.mark.parametrize("scalar", ["1:30", "-1:30", "190:20:30.15", "0o17", "+0o17"])
+def test_a_plain_scalar_two_yaml_readers_read_apart_is_refused_in_the_head_values(scalar: str) -> None:
+    head = CO_HEAD.replace("        gateway:\n", f"        gateway:\n          window: {scalar}\n", 1)
+    outcome, calls, _ = co_judge(head, acks=ack_for(head))
+    assert not outcome.passed and calls == []
+    assert any(scalar in f and "gateway.window" in f for f in outcome.failures), outcome.failures
+
+
+@pytest.mark.parametrize("scalar", ['"1:30"', "'0o17'", "130", "0x1F", "1.30"])
+def test_a_quoted_or_unambiguous_scalar_passes(scalar: str) -> None:
+    head = CO_HEAD.replace("        gateway:\n", f"        gateway:\n          window: {scalar}\n", 1)
+    outcome, _, _ = co_judge(head, acks=ack_for(head))
+    assert outcome.passed, outcome.failures
+
+
+def test_todays_values_hold_no_scalar_two_yaml_readers_read_apart() -> None:
+    assert pe.ambiguous_scalars(BASE) == []
