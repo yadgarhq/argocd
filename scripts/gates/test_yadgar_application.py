@@ -767,13 +767,22 @@ def test_a_leaf_from_another_issuer_names_its_caller(rendered: list) -> None:
     }
 
 
-def test_another_secret_on_the_gateway_names_every_hop() -> None:
-    """End to end through the chart: the gateway's one volume carries iam's leaf instead of its own."""
-    documents = [
-        d
-        for d in parent_render(REPOSITORY, ("--set", "gateway.clientCertificate.secret=iam-client-tls"))
-        if isinstance(d, dict) and d.get("kind")
-    ]
+def test_the_parent_refuses_another_secret_on_the_gateway() -> None:
+    """End to end through the chart: since parent 0.73.12 `_validate` refuses a gateway leaf whose common name is
+    not `gateway-caller`, so `gateway.clientCertificate.secret=iam-client-tls` no longer renders at all."""
+    with pytest.raises(AssertionError, match='not "gateway-caller"'):
+        parent_render(REPOSITORY, ("--set", "gateway.clientCertificate.secret=iam-client-tls"))
+
+
+def test_another_secret_on_the_gateway_names_every_hop(rendered: list) -> None:
+    """The gateway's one volume carries iam's leaf instead of its own. The parent refuses that override at
+    render (the test above), so the render is edited, as for a path the chart writes."""
+
+    def iams_leaf(deployment: dict) -> None:
+        volumes = deployment["spec"]["template"]["spec"]["volumes"]
+        next(v for v in volumes if v["name"] == "client-cert")["secret"]["secretName"] = "iam-client-tls"
+
+    documents = mutated(rendered, "Deployment", "gateway", iams_leaf)
     path = "/var/run/secrets/client-cert/client"
     assert client_identity_failures(documents) == {
         f"gateway/{prefix}: {prefix}_TLS_CLIENT_{half}_FILE": f"{path}.{suffix}"
