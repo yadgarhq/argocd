@@ -220,6 +220,21 @@ spec:
           # audit co-deploy pin, ADR-1861); the gateway presents `gateway-client-tls`
           # on this dial too.
           block: { host: block, tls: { enabled: true, caSecret: block-tls } }
+          # DIAL to agent-prompt (agent-prompt AP6, ADR-1851 step 1; yaadgaar #822
+          # step 3 (ii)). The hop is optional in the pinned gateway 0.23.12: with no
+          # `host` nothing renders and the seven agent-prompt tools are not offered.
+          # Once `host` is set the chart requires `port` (no default), `tls.enabled`
+          # and, with TLS on, `caSecret`. `agent-prompt` below serves TLS on
+          # `agent-prompt-tls` with `clientAuth: "required"` (step 6, argocd#351)
+          # and checks no caller CN, so the gateway presents `gateway-client-tls`,
+          # issued by the same internal CA. The same block as chart#155's fixtures.
+          # Rollback: delete these keys; the hop and the seven tools go away again.
+          agentPrompt:
+            {
+              host: agent-prompt,
+              port: 50052,
+              tls: { enabled: true, caSecret: agent-prompt-tls },
+            }
           # THE CLIENT LEAF EACH CALLER PRESENTS ON ITS DIALS (ledger 770, ADR-0852).
           # `platform` issues `gateway-client-tls`, `iam-client-tls`, `task-client-tls`
           # and `project-client-tls`. This value and `iamDb`, `taskDb` and `projectDb`
@@ -620,9 +635,8 @@ spec:
         # `block-caller`) to its `-db`. Neither `-db` checks a caller CN yet.
         #
         # `block` admits the gateway (its B6 dial above). `agent-prompt` admits the
-        # gateway too, its one future caller: the pinned gateway's `agentPrompt` hop
-        # is optional and stated nowhere yet, so the seven agent-prompt tools are not
-        # offered until #822 step 3 (ii) states `gateway.agentPrompt`. Each `-db`
+        # gateway too (its AP6 dial above, `gateway.agentPrompt`, stated by #822
+        # step 3 (ii)). Each `-db`
         # admits its twin alone (ADR-0936, ADR-0938). `block-db.retention` restates
         # the parent's 30/30 (block-db 0.2.0 requires both, no default; ADR-1721),
         # so the chart's contract step can move them to the adopter sources
