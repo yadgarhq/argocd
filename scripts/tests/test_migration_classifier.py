@@ -18,9 +18,17 @@ One constructed case per arm:
   LOCK red; the PostgreSQL form `ON t USING <method> (cols) [WITH (...)]`
   green for an allowlisted method (yaadgaar 1164), with memory-db v0.4.0's
   bm25 migration; an unknown method, a method in the MySQL trailing slot, an
-  expression, an operator class, WHERE, INCLUDE, TABLESPACE, a non-literal
+  expression, an operator class off the pgvector allowlist, WHERE, INCLUDE, TABLESPACE, a non-literal
   WITH value, an off-list method (brin, spgist), a NULL storage parameter
   and a PostgreSQL reserved word as a name red;
+- pgvector (yaadgaar 1172, memory-db M18): memory-db#30's two exact
+  migrations green, `VECTOR(384)` as class C and `hnsw (embedding
+  vector_cosine_ops) WITH (m = 16, ef_construction = 64)` as class B;
+  VECTOR(0), VECTOR(-1), VECTOR(2001), a VECTOR with no or a non-integer
+  dimension, any other operator class (vector_l2_ops, halfvec_cosine_ops),
+  vector_cosine_ops on a method other than hnsw, a quoted, qualified,
+  parameterised or ordered operator class, an expression key, an unknown
+  WITH key and an out-of-range or non-integer m or ef_construction red;
 - text PostgreSQL splits otherwise (review of argocd#318), red in every
   class for every module: a `#` comment, a nested `/*`, a `--` with no space
   after it, a carriage return inside a `--` comment (delta re-review) and a
@@ -331,7 +339,7 @@ def test_the_real_memory_db_bm25_migration_is_class_b() -> None:
         pytest.param("CREATE INDEX ix ON t USING (a)", id="no-method"),
         pytest.param("CREATE INDEX ix ON t (a) USING GIN", id="mysql-slot-takes-btree-hash-only"),
         pytest.param("CREATE INDEX ix ON t USING btree (a(16))", id="expression-not-prefix"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops)", id="opclass"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a text_pattern_ops)", id="opclass"),
         pytest.param("CREATE INDEX ix ON t USING btree ((a + 1))", id="expression"),
         pytest.param("CREATE INDEX ix ON t USING btree (a) COMMENT 'x'", id="comment"),
         pytest.param("CREATE INDEX ix ON t USING btree (a) USING BTREE", id="second-using"),
@@ -386,6 +394,105 @@ def test_the_reserved_words_are_postgresql_17s_two_reserved_categories() -> None
     assert len(mc.PG_RESERVED) == 101
     assert {"CONCURRENTLY", "CURRENT_USER", "SYSTEM_USER", "ASC", "LEFT"} <= mc.PG_RESERVED
     assert not {"CONTENT", "TEXT_CONFIG", "MEMORY", "NAME"} & mc.PG_RESERVED
+
+
+# ── pgvector: VECTOR(n) and the hnsw operator class (yaadgaar 1172) ─────────
+
+# memory-db#30 (M18), migrations 4 and 5, byte for byte as yaadgaar 1172 records them.
+M18_COLUMN = (
+    "ALTER TABLE memory ADD COLUMN embedding VECTOR(384) NULL, ADD COLUMN embedding_checkpoint_sha256 TEXT NULL, "
+    "ADD COLUMN embedding_model TEXT NULL"
+)
+M18_INDEX = "CREATE INDEX memory_embedding_hnsw ON memory USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
+
+
+@pytest.mark.parametrize(("sql", "expected"), [pytest.param(M18_COLUMN, "C", id="m18-4"), pytest.param(M18_INDEX, "B", id="m18-5")])
+def test_memory_db_m18s_two_migrations_are_admitted(sql: str, expected: str) -> None:
+    found = mc.classify(lit(sql), module="memory-db", allowlist=())
+    assert found.admitted and found.statement_class == expected, found.reason
+    assert found.sql == sql and found.checksum == hashlib.sha256(sql.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(1) NULL", id="one"),
+        pytest.param("ALTER TABLE t ADD COLUMN e vector(2000)", id="hnsw-max-lowercase"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops)", id="opclass-no-with"),
+        pytest.param("CREATE INDEX ix ON t USING HNSW (e VECTOR_COSINE_OPS) WITH (ef_construction = 1000)", id="upper-one-key"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 2, ef_construction = 4)", id="minimums"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (M = 100)", id="m-max"),
+    ],
+)
+def test_the_pgvector_boundaries_are_admitted(sql: str) -> None:
+    assert green(sql) in ("B", "C")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(0) NULL", id="zero"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(-1) NULL", id="negative"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(2001) NULL", id="over-hnsw-max"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(99999999999999999999) NULL", id="huge"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR NULL", id="no-dimension"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR() NULL", id="empty-dimension"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(384.5) NULL", id="decimal"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR('384') NULL", id="string"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(384, 1) NULL", id="two-arguments"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(+384) NULL", id="signed"),
+    ],
+)
+def test_a_vector_column_without_a_bounded_positive_dimension_is_red(sql: str) -> None:
+    assert "VECTOR needs one dimension" in red(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_l2_ops)", id="l2"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_ip_ops)", id="ip"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e halfvec_cosine_ops)", id="halfvec"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e \"vector_cosine_ops\")", id="double-quoted"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e `vector_cosine_ops`)", id="backtick"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e \"vector_cosine_ops \")", id="quoted-trailing-space"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e public.vector_cosine_ops)", id="qualified"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops (x = 1))", id="parameterised"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops DESC)", id="ordered"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops, f vector_cosine_ops)", id="two-keys"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw ((e + e) vector_cosine_ops)", id="expression-key"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (lower(e) vector_cosine_ops)", id="function-key"),
+    ],
+)
+def test_an_operator_class_off_the_allowlist_or_out_of_shape_is_red(sql: str) -> None:
+    red(sql)
+
+
+@pytest.mark.parametrize("method", ["btree", "gin", "gist", "hash", "bm25"])
+def test_vector_cosine_ops_on_a_method_other_than_hnsw_is_red(method: str) -> None:
+    assert "hnsw" in red(f"CREATE INDEX ix ON t USING {method} (e vector_cosine_ops)")
+
+
+@pytest.mark.parametrize(
+    "with_clause",
+    [
+        pytest.param("ef_search = 40", id="unknown-key"),
+        pytest.param("fillfactor = 70", id="fillfactor"),
+        pytest.param("m = 16, m = 16", id="m-twice"),
+        pytest.param("m = 16.5", id="decimal-m"),
+        pytest.param("m = '16'", id="string-m"),
+        pytest.param("m = on", id="on-m"),
+        pytest.param("m = -16", id="negative-m"),
+        pytest.param("m = 1", id="m-under-min"),
+        pytest.param("m = 101", id="m-over-max"),
+        pytest.param("ef_construction = 3", id="ef-under-min"),
+        pytest.param("ef_construction = 1001", id="ef-over-max"),
+        pytest.param("ef_construction = 64.0", id="decimal-ef"),
+        pytest.param("\"m\" = 16", id="quoted-key"),
+    ],
+)
+def test_an_hnsw_operator_class_index_takes_only_bounded_integer_m_and_ef_construction(with_clause: str) -> None:
+    assert "hnsw storage parameter" in red(f"CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH ({with_clause})")
 
 
 # ── text PostgreSQL splits otherwise (review of argocd#318) ─────────────────
