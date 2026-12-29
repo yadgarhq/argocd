@@ -1227,5 +1227,25 @@
       "gateway: an env read at a new call site whose key E3 cannot resolve: `via from_lookup: from_lookup(TLS_PREFIX, lookup)` (src/limit/transport.rs, fn valkey_tls)"
     ],
     "why": "Hand pin 0.75.2 -> 0.75.3, prepared by an agent; it clears auto-pin hold argocd#365 (the same 2 reasons). Moves: gateway 0.24.1 -> 0.24.2 only (parent chart/Chart.yaml dependency; the rest of the parent diff is the actions hook bump in .pre-commit-config.yaml and the two example targetRevision stamps). Every other module and platform 0.3.3 are unchanged. Both reasons are the yaadgaar #1154 class: E3's wrapper fixpoint keys a call site by its enclosing fn's body hash and matches generic names, and gateway#304 (refactor: the Valkey TLS material checks and reads come from yadgar-cache, yaadgaar 1115; merge 77a2763) rewrote fn valkey_tls in src/limit/transport.rs, so its sites re-key as new. (1) `check(tls.ca_file(), identity(&tls))` is `yadgar_cache::tls::check(ca: &Path, pair: Option<(&Path, &Path)>)` (yadgarhq/cache v0.1.4, src/tls.rs). It takes file paths, reads PEM files with std::fs::read, and reads no env: the generic name `check` is what the fixpoint matched. It replaces the inline certificates_in and private_key_in checks that read the same files. (2) `from_lookup(TLS_PREFIX, lookup)` is the existing UpstreamTls::from_lookup(\"VALKEY\", lookup) parse of VALKEY_TLS_*; that line is byte-identical at v0.24.1 and v0.24.2, and only the body hash of the enclosing fn changed. In gateway v0.24.2 the only uses of yadgar_cache are tls::check and tls::certificates in src/limit/transport.rs, both path-taking; nothing calls yadgar-cache's own env-reading config module. No new required env key and no new env read. No reason is real."
+  },
+  {
+    "target": "0.75.6",
+    "reasons": [
+      "dependency heat added to the parent Chart.yaml",
+      "dependency heat-db added to the parent Chart.yaml",
+      "object added: /Service//heat-db",
+      "object added: /ServiceAccount//heat",
+      "object added: /ServiceAccount//heat-db",
+      "object added: apps/Deployment//heat",
+      "object added: apps/Deployment//heat-db",
+      "object added: cert-manager.io/Certificate//heat-client-tls",
+      "object added: cert-manager.io/Certificate//heat-db-tls",
+      "object added: cert-manager.io/Certificate//heat-tls",
+      "object added: k8s.mariadb.com/MariaDB//heat-db-mariadb",
+      "object added: keda.sh/ScaledObject//heat-db",
+      "object added: policy/PodDisruptionBudget//heat",
+      "object added: policy/PodDisruptionBudget//heat-db"
+    ],
+    "why": "Hand pin 0.75.3 -> 0.75.6 for heat P13 step 3 (yaadgaar #1048; yadgarhq/docs plans/the-background-modules.md, prerequisite P13), prepared by an agent under ADR-1804. It clears auto-pin hold argocd#373 (the same 14 reasons) and supersedes the bot pin argocd#370 (0.75.5). Moves (parent chart/Chart.yaml v0.75.3 -> v0.75.6, chart#161 merge 347a259): heat 0.1.11 and heat-db 0.1.4 added; gateway 0.24.2 -> 0.24.3 (one test-only commit, gateway#305: the classifier admits the image move); platform 0.3.3 -> 0.3.4 (platform#135: three new leaves, no rendered operator object changes, so the six operator Applications move their targetRevision only). Group 1, the two dependency reasons: chart#161 adds heat and heat-db to the parent's dependencies; nothing else in the dependency list moves beyond gateway and platform. Group 2, the nine heat and heat-db workload reasons (Service heat-db, ServiceAccount heat and heat-db, Deployment heat and heat-db, PodDisruptionBudget heat and heat-db, ScaledObject heat-db, MariaDB heat-db-mariadb): the render of each new subchart at the parent's K-8 expand defaults. heat has no Service and no ScaledObject by design (replicaCount 2 with a lease, not autoscaled; nothing dials heat). heat-db-mariadb is a NEW MariaDB instance (database heat), so there is nothing to adopt and no existing data for heat-db's migrations to touch. Group 3, the three Certificate reasons: platform 0.3.4 issues heat-db-tls (CN heat-db), heat-tls (CN heat) and heat-client-tls (CN heat-caller, client auth) from yadgar-internal-ca. No existing object changes except the gateway Deployment image. Boot check against the render: every env key heat v0.1.11 and heat-db v0.1.4 read is rendered or optional (LISTEN_TLS_CLIENT_CA_FILE only with clientAuth required, DB_SSL_CA_FILE absent means no authority, *_TLS_DOMAIN defaults to the host, DB_REQUIRE_TLS is refused only when set). Posture until step 4: heat presents heat-client-tls on both hops, but heat-db 0.1.4 refuses every call that lacks a verified heat-caller and renders clientAuth off, and memory's ingress admits only gateway, so heat is idle, not crash-looping (readiness is a TCP probe on its own port). The step-4 values PR sets clientAuth required on heat and heat-db, the client CAs and the network policies, and deletes the PENDING_CLIENT_HOPS/PENDING_CLIENT_LEAVES transients this pin adds. Rollback: revert this PR; heat and heat-db hold no data anyone reads yet."
   }
 ]
