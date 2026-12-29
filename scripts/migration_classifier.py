@@ -20,7 +20,7 @@ A migration is admitted only when ALL of these hold:
 | --- | --- |
 | A | `CREATE TABLE [IF NOT EXISTS] t (…) [ENGINE=InnoDB] [CHARSET] [COLLATE] [COMMENT]`: no OR REPLACE, TEMPORARY, SELECT, LIKE, VALUES, TABLE, WITH |
 | B | `CREATE INDEX [IF NOT EXISTS] i ON t (cols) [USING BTREE or HASH] [COMMENT '…']`, or PostgreSQL's `… ON t USING <method> (cols) [WITH (name = literal, …)]`: non-unique |
-| C | `ALTER TABLE t ADD COLUMN …[, ADD COLUMN …]`: each nullable or `NOT NULL DEFAULT <literal>` |
+| C | `ALTER TABLE t ADD COLUMN …[, ADD COLUMN …]`: each nullable or `NOT NULL DEFAULT <literal>`; `VECTOR(n)` with 1 ≤ n ≤ 2000 |
 | D | `INSERT [IGNORE] INTO t (cols) VALUES (literals)[, …]` whose (module, table, cols) is allowlisted |
 
 Class B's PostgreSQL form (yaadgaar 1164; memory-db is on PostgreSQL 17,
@@ -32,6 +32,14 @@ CONCURRENTLY, CURRENT_USER, …) as the index, table or column name. Only
 `WITH (name = literal, …)` may follow, each name once, each value a
 single-quoted string, a number, TRUE, FALSE, ON or OFF; INCLUDE, WHERE,
 TABLESPACE and anything else are red.
+
+One operator-class shape is admitted (yaadgaar 1172, memory-db M18, ADR-1832):
+`USING hnsw (column <opclass>)` with ONE key part, the opclass an unquoted,
+unqualified word from `HNSW_OPCLASSES` (vector_cosine_ops only), no ASC, DESC
+or opclass parameters after it. Its WITH clause is narrower than the general
+one: only `m` (2..100) and `ef_construction` (4..1000), each once, each an
+unsigned integer, the bounds pgvector's own (`src/hnsw.h`). Any other operator
+class, an operator class on another method and any other WITH key are red.
 
 TEXT POSTGRESQL SPLITS OTHERWISE is red in every class, for every module
 (`LEXER_SPLITS`, reviews of argocd#318). Five split points are refused: a `#`
@@ -62,7 +70,8 @@ statement, and after the column list only `ENGINE [=] InnoDB`, `[DEFAULT]
 {CHARSET | CHARACTER SET} [=] name`, `[DEFAULT] COLLATE [=] name` and
 `COMMENT [=] '…'` are allowed, each once: DATA / INDEX DIRECTORY, CONNECTION,
 another engine and PARTITION BY are red. Class C allows per spec only: a type from `COLUMN_TYPES` and its
-literal arguments, UNSIGNED / SIGNED / ZEROFILL, CHARACTER SET
+literal arguments, or pgvector's `VECTOR(n)` with exactly one unsigned integer n, 1 ≤ n ≤ `VECTOR_MAX_DIMENSIONS`
+(2000, pgvector's HNSW limit, so every admitted column can take the admitted index; yaadgaar 1172), UNSIGNED / SIGNED / ZEROFILL, CHARACTER SET
 / CHARSET / COLLATE, NULL or NOT NULL, DEFAULT <literal>, COMMENT '<literal>',
 AFTER <column> / FIRST, and IF NOT EXISTS, each attribute once; a TIMESTAMP
 needs an explicit NULL or a literal DEFAULT; an inline UNIQUE, PRIMARY KEY,
@@ -523,6 +532,75 @@ def _create_index(cursor: Cursor) -> str:
     return "B"
 
 
+# The operator classes the hnsw form admits (yaadgaar 1172): pgvector's cosine opclass for `vector`, the one ADR-1832
+# builds. l2, ip and the halfvec / bit / sparsevec variants stay red until a plan needs one.
+HNSW_OPCLASSES = ("VECTOR_COSINE_OPS",)
+# pgvector `src/hnsw.h`: HNSW_MIN_M / HNSW_MAX_M and HNSW_MIN_EF_CONSTRUCTION / HNSW_MAX_EF_CONSTRUCTION.
+HNSW_PARAMETERS = {"m": (2, 100), "ef_construction": (4, 1000)}
+
+
+def _unsigned_integer(token: Token | None) -> int | None:
+    """The value of a bare digit-only number token (no sign, no decimal point) of at most 9 digits; else None. The
+    cap keeps int() under Python's 4300-digit limit, whose ValueError is no Red (argocd#384 review, F1); every bound
+    read here is far below 10**9, so a longer token, leading zeros included, is red."""
+    if token is None or token.kind != "number" or not token.value.isdigit() or len(token.value) > 9:
+        return None
+    return int(token.value)
+
+
+def _has_opclass(part: list[Token]) -> bool:
+    """A key part `column <word>` whose second token is a word that is not ASC or DESC: an operator class to read."""
+    return (
+        len(part) >= 2
+        and part[0].kind in ("word", "ident")
+        and part[1].kind in ("word", "ident", "string")
+        and not part[1].is_word("ASC", "DESC")
+    )
+
+
+def _hnsw_opclass_index(cursor: Cursor, key_parts: list[list[Token]], method: Token) -> str:
+    """`USING hnsw (column <opclass>) [WITH (m = <int>, ef_construction = <int>)]` (yaadgaar 1172): one key part, an
+    allowlisted unquoted opclass, the WITH keys only m and ef_construction, unsigned integers inside pgvector's
+    bounds."""
+    if not method.is_word("HNSW"):
+        raise Red(f"an operator class is admitted only with USING hnsw, not {method.value.lower()}")
+    if len(key_parts) != 1:
+        raise Red("an hnsw index with an operator class takes one key part")
+    column = Cursor(key_parts[0])
+    _not_reserved(column.peek(), "column")
+    column.name("column")
+    opclass = column.take()
+    if opclass.kind != "word" or opclass.value not in HNSW_OPCLASSES:
+        shown_opclass = opclass.raw or opclass.value
+        raise Red(f"operator class {shown_opclass} is not admitted (only an unquoted {', '.join(o.lower() for o in HNSW_OPCLASSES)})")
+    if not column.done():
+        raise Red("an operator class takes nothing after it in the PostgreSQL form (no qualifier, parameters, ASC or DESC)")
+    if cursor.accept("WITH"):
+        seen: set[str] = set()
+        for part in _split_commas(cursor.group()):
+            parameter = Cursor(part)
+            key = parameter.peek()
+            if key is None or key.kind != "word" or key.value.lower() not in HNSW_PARAMETERS:
+                shown_key = "none" if key is None else key.raw or key.value
+                raise Red(f"hnsw storage parameter {shown_key} is not admitted with an operator class (only m, ef_construction)")
+            name = parameter.name("storage parameter").lower()
+            if name in seen:
+                raise Red(f"hnsw storage parameter {name} given twice")
+            seen.add(name)
+            low, high = HNSW_PARAMETERS[name]
+            if not parameter.punct("="):
+                raise Red(f"hnsw storage parameter {name} without = <integer>")
+            value = _unsigned_integer(parameter.peek())
+            if value is None or not low <= value <= high:
+                raise Red(f"hnsw storage parameter {name} takes an unsigned integer from {low} to {high}")
+            parameter.take()
+            if not parameter.done():
+                raise Red(f"hnsw storage parameter {name} takes one integer")
+    if not cursor.done():
+        raise Red(f"index option {cursor.take().value} is not admitted in the PostgreSQL form (only WITH (name = literal, …))")
+    return "B"
+
+
 def _postgres_index(cursor: Cursor) -> str:
     """The PostgreSQL form after `ON t USING`: `<method> (column [ASC|DESC], …) [WITH (name = literal, …)]` and
     nothing else. No expression, operator class, prefix, INCLUDE, WHERE or TABLESPACE (yaadgaar 1164)."""
@@ -531,7 +609,10 @@ def _postgres_index(cursor: Cursor) -> str:
         shown_method = "none" if method is None or method.kind == "punct" else method.value
         raise Red(f"index access method {shown_method} is not admitted (ADR-1099 class B: {', '.join(m.lower() for m in INDEX_METHODS)})")
     cursor.take()
-    for part in _split_commas(cursor.group()):
+    key_parts = _split_commas(cursor.group())
+    if any(_has_opclass(part) for part in key_parts):
+        return _hnsw_opclass_index(cursor, key_parts, method)
+    for part in key_parts:
         column = Cursor(part)
         _not_reserved(column.peek(), "column")
         column.name("column")
@@ -569,6 +650,22 @@ COLUMN_TYPES = frozenset(
 )
 
 
+# pgvector's HNSW limit for `vector` (`src/hnsw.h` HNSW_MAX_DIM): a wider column could never take the hnsw index class B
+# admits. ADR-1875 fixes memory-db's width at 384 (yaadgaar 1172).
+VECTOR_MAX_DIMENSIONS = 2000
+
+
+def _vector_dimensions(cursor: Cursor, column: str) -> None:
+    """`VECTOR(n)`: exactly one unsigned integer n, 1 ≤ n ≤ VECTOR_MAX_DIMENSIONS. A bare VECTOR is red."""
+    why = f"column {column}: VECTOR needs one dimension, an unsigned integer from 1 to {VECTOR_MAX_DIMENSIONS}"
+    if cursor.peek() != Token("punct", "("):
+        raise Red(why)
+    argument = cursor.group()
+    value = _unsigned_integer(argument[0]) if len(argument) == 1 else None
+    if value is None or not 1 <= value <= VECTOR_MAX_DIMENSIONS:
+        raise Red(why)
+
+
 def _add_column(spec: list[Token]) -> None:
     cursor = Cursor(spec)
     if not cursor.accept("ADD", "COLUMN"):
@@ -579,9 +676,11 @@ def _add_column(spec: list[Token]) -> None:
         raise Red("ADD COLUMN (…) is not admitted; one column per ADD COLUMN")
     column = cursor.name("column")
     kind = cursor.take()
-    if kind.kind != "word" or kind.value not in COLUMN_TYPES:
+    if kind.is_word("VECTOR"):
+        _vector_dimensions(cursor, column)
+    elif kind.kind != "word" or kind.value not in COLUMN_TYPES:
         raise Red(f"column {column}: type {kind.value} is not an admitted column type")
-    if cursor.peek() == Token("punct", "("):
+    elif cursor.peek() == Token("punct", "("):
         for argument in _split_commas(cursor.group()):
             if len(argument) != 1 or argument[0].kind not in ("number", "string"):
                 raise Red(f"column {column}: a type argument that is not a literal is not admitted")
