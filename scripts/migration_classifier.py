@@ -540,8 +540,10 @@ HNSW_PARAMETERS = {"m": (2, 100), "ef_construction": (4, 1000)}
 
 
 def _unsigned_integer(token: Token | None) -> int | None:
-    """The value of a bare digit-only number token (no sign, no decimal point); else None."""
-    if token is None or token.kind != "number" or not token.value.isdigit():
+    """The value of a bare digit-only number token (no sign, no decimal point) of at most 9 digits; else None. The
+    cap keeps int() under Python's 4300-digit limit, whose ValueError is no Red (argocd#384 review, F1); every bound
+    read here is far below 10**9, so a longer token, leading zeros included, is red."""
+    if token is None or token.kind != "number" or not token.value.isdigit() or len(token.value) > 9:
         return None
     return int(token.value)
 

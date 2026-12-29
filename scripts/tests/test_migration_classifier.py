@@ -450,6 +450,19 @@ def test_a_vector_column_without_a_bounded_positive_dimension_is_red(sql: str) -
 @pytest.mark.parametrize(
     "sql",
     [
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(" + "9" * 5000 + ") NULL", id="vector-5000-nines"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(" + "0" * 5000 + "384) NULL", id="vector-5000-zeros-then-384"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = " + "9" * 5000 + ")", id="m-5000-nines"),
+    ],
+)
+def test_an_integer_too_long_for_python_is_red_not_a_crash(sql: str) -> None:
+    """Python 3.11+ int() raises ValueError above 4300 digits; classify() catches only Red (argocd#384 review, F1)."""
+    red(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
         pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_l2_ops)", id="l2"),
         pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_ip_ops)", id="ip"),
         pytest.param("CREATE INDEX ix ON t USING hnsw (e halfvec_cosine_ops)", id="halfvec"),
