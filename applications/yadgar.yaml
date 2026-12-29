@@ -726,8 +726,11 @@ spec:
         # `ca.crt`, which admits `memory-client-tls` (CN `memory-caller`), the leaf
         # `memory` presents on both of its dials (parent default, restated here).
         #
-        # `memory` admits the gateway alone (D80: it trusts the caller's Scope, which
-        # only the gateway attests). `memory-db` admits `memory` alone (ADR-0936,
+        # `memory` admits the gateway (D80: it trusts the caller's Scope, which
+        # only the gateway attests) and, from heat P13 step 4 (yaadgaar #1048,
+        # #1173 item 2), `heat`: memory's code admits the `heat-caller` leaf to
+        # `AdjustHeat` and the enumeration verb and to nothing else (ADR-1834,
+        # memory M15). `memory-db` admits `memory` alone (ADR-0936,
         # ADR-0938). `projectValidation`: `mode` is `enforcing` (the gateway always
         # enforces name resolution since 0.17.0) and `orgGrants` matches the
         # gateway's `enforcing` above, so the PROJECT read arm is on (ADR-1672,
@@ -748,7 +751,7 @@ spec:
           networkPolicy:
             {
               enabled: true,
-              clients: [gateway],
+              clients: [gateway, heat],
               scrapeFrom: { namespace: observability },
             }
 
@@ -766,6 +769,59 @@ spec:
               scrapeFrom: { namespace: observability },
             }
           projectValidation: { mode: "enforcing", orgGrants: "enforcing" }
+          database:
+            create: true
+
+        # ── THE HEAT PAIR (background P13, yaadgaar #1048 step 4) ─────────────────────
+        # Parent 0.75.6 (argocd#374, step 3) deployed both at the K-8 expand
+        # defaults: TLS on, `clientAuth: "off"`, no NetworkPolicy. `heat` already
+        # presents `heat-client-tls` (CN `heat-caller`, `platform` 0.3.4) on both of
+        # its dials, but under `off` no server reads a caller name, so `heat-db`'s
+        # and `memory`'s caller gates refused every heat call and no call has ever
+        # succeeded. With no running traffic to protect, both servers move straight
+        # to `required` (the memory pair's reasoning; ADR-0884's staging protects
+        # live traffic, and there is none). Each server's own leaf is its client CA
+        # (ADR-0883): the internal CA that also issues `heat-client-tls`.
+        #
+        # `heat` serves gRPC health and metrics and no verb (plan H4), so its policy
+        # admits no client pod to 50052 (`clients: []`; the heat chart refuses a
+        # non-empty list) and only the scrape namespace to 9090. `heat-db` admits
+        # its twin alone (ADR-0936, ADR-0938). The dial blocks restate the heat
+        # chart's default leaf. `heat-db.database.create` restates the parent's
+        # `true` (#1191: no deploy copy owns heat-db's CR). NO `className` on
+        # `heat-db`'s Cluster: the cluster default class binds, as for `tag-db`.
+        heat:
+          tls:
+            enabled: true
+            clientAuth: "required"
+            clientCaSecret: heat-tls
+            clientCaSecretKey: ca.crt
+          memory: { tls: { enabled: true, clientCertSecret: heat-client-tls } }
+          heatDb:
+            {
+              enabled: true,
+              tls: { enabled: true, clientCertSecret: heat-client-tls },
+            }
+          networkPolicy:
+            {
+              enabled: true,
+              clients: [],
+              scrapeFrom: { namespace: observability },
+            }
+
+        heat-db:
+          autoscaling: { enabled: true }
+          tls:
+            enabled: true
+            clientAuth: "required"
+            clientCaSecret: heat-db-tls
+            clientCaSecretKey: ca.crt
+          networkPolicy:
+            {
+              enabled: true,
+              clients: [heat],
+              scrapeFrom: { namespace: observability },
+            }
           database:
             create: true
 
@@ -789,9 +845,10 @@ spec:
         # (`DECLARED_REPOSITORIES`) holds this list. The audit co-deploy pin
         # (yaadgaar #840 step 4, #822 step 6) adds the six module repositories it
         # deploys: `agent-prompt`, `agent-prompt-db`, `audit`, `audit-db`, `block`,
-        # `block-db`. Repositories created since 2026-10-18 and deployed earlier
-        # (memory, wiki, queue and others) are not declared yet; that is its own
-        # values change. Max's ruling of 2026-11-15
+        # `block-db`. The heat values step (yaadgaar #1048 step 4, #1191) adds the
+        # two it deploys: `heat`, `heat-db`. Repositories created since 2026-10-18
+        # and deployed earlier (memory, wiki, queue and others) are not declared
+        # yet; that is its own values change. Max's ruling of 2026-11-15
         # (yaadgaar #699) added the roots `quinyx`, `m-agahi`, `maxagahi` and
         # `jamshidhq`, and the projects under them, so the yadgar ledger's tasks
         # can migrate into yaadgaar; the gate holds them as `LEDGER_MIGRATION_*`.
@@ -924,6 +981,12 @@ spec:
               - path: yadgarhq/gateway
                 displayName: gateway
                 sourceRepo: yadgarhq/gateway
+              - path: yadgarhq/heat
+                displayName: heat
+                sourceRepo: yadgarhq/heat
+              - path: yadgarhq/heat-db
+                displayName: heat-db
+                sourceRepo: yadgarhq/heat-db
               - path: yadgarhq/iam
                 displayName: iam
                 sourceRepo: yadgarhq/iam
