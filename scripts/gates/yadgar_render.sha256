@@ -1,6 +1,6 @@
 # K3: sha256 of each object `applications/yadgar.yaml` renders, as canonical JSON.
 # Regenerate: python3 scripts/gates/test_yadgar_application.py --write
-targetRevision  0.77.0
+targetRevision  0.78.0
 2355fad035bd3696b4fc741ed21eba814d3f4941a75fa16fb16cc73d4a4f0696  /ConfigMap//audit
 d19a8a2ae018718b5fd1626dade2ec71e47cd2516e203491e319a02e4dab0968  /ConfigMap//gateway-knobs
 cfc5cdfa642b0ed8ffd280e4d28560644bd4cc3b0c570dd5b490e900d9eac0a3  /ConfigMap//nats-config
@@ -62,7 +62,7 @@ e9a5bbbc650a270c6e1e66bfadac96704d9e4874b053401c44c25d093d27d8ec  apps/Deploymen
 e344458b412f82889350bdf2ab1a99a6bc3b85c445453d1ad421aebeee2783a7  apps/Deployment//iam
 47c14b1e91f2d65e525318c1e0bf9e33c6270d46f5b57fd5cebb51c954e2161a  apps/Deployment//iam-db
 e240024bf172e6d8396408ab990f24f288ad5a2121c66bf9e759d000e17032ad  apps/Deployment//memory
-6b2d2aed558b79d4f75def1c32dbd9c356decbdbe99d0988e340c972c17bdcc8  apps/Deployment//memory-db
+778974765f64fa56e5c4f9afc995b9a9f1218f6acf9699eadbecd70d6332503a  apps/Deployment//memory-db
 aad86aeb30a4f5674b43d90b4c754a09c5b75015749eac042be236540f58b35c  apps/Deployment//project
 0959dabf3f4d52d81b226e9f4869f0589dae48f1b6721a3eeed06e8a0b5a2063  apps/Deployment//project-db
 ea70459d8b194ba17909137a13b879675131a9fbf1aeabd58c4c20f5a8ea303f  apps/Deployment//tag
@@ -186,7 +186,7 @@ f06ed3cd0c04fc9d71b1434ef7677dda440c2b2b5d4d66ae236de87caf2c6055  policy/PodDisr
 dca0cdaf9ea7f8c55f22691d840db5b23b6a346e20cab1245931b1724130b95f  policy/PodDisruptionBudget//task
 4b46faed886f12249946b7912e62fecf3de329b68b1f1d1d634fc27f80c4ddfd  policy/PodDisruptionBudget//task-db
 8569b12f139b1d408fc13eee3083c21923f86cba74a287e23d2c685923cb4a38  postgresql.cnpg.io/Cluster//memory-db-pg
-ea60da08ee6577cdd29a943ec033bda0195bd6cb8a360eda41903263b91920fa  postgresql.cnpg.io/Database//memory-db-pg-memory
+a8c3aadf08aebc954e10b665f566bddb75d68f99864c07fab433f2142c9dedfd  postgresql.cnpg.io/Database//memory-db-pg-memory
 53d6d84c61a217be0627eeadb6cee4862b92459b497702ac10b805f2bf028270  rbac.authorization.k8s.io/Role//bootstrap-secrets
 1f8a9d2e87b709ddb6a50fa5f27d3b975246af57bb22af863cf72848a08acc05  rbac.authorization.k8s.io/Role//envoy-gateway-probe
 af83be76129bd7f70b7c473d42d84753fe6e318c20c4db14401bacd1d5026573  rbac.authorization.k8s.io/Role//preflight
