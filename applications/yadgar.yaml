@@ -221,14 +221,16 @@ spec:
           # on this dial too.
           block: { host: block, tls: { enabled: true, caSecret: block-tls } }
           # DIAL to agent-prompt (agent-prompt AP6, ADR-1851 step 1; yaadgaar #822
-          # step 3 (ii)). The hop is optional in the pinned gateway 0.23.12: with no
-          # `host` nothing renders and the seven agent-prompt tools are not offered.
-          # Once `host` is set the chart requires `port` (no default), `tls.enabled`
+          # step 3 (ii)). The hop is required in the pinned gateway chart: the chart
+          # fails to render without `host`, `port` (no default) and `tls.enabled`,
           # and, with TLS on, `caSecret`. `agent-prompt` below serves TLS on
           # `agent-prompt-tls` with `clientAuth: "required"` (step 6, argocd#351)
           # and checks no caller CN, so the gateway presents `gateway-client-tls`,
           # issued by the same internal CA. The same block as chart#155's fixtures.
-          # Rollback: delete these keys; the hop and the seven tools go away again.
+          # Rollback: move the parent pin back to chart 0.74.9 (gateway 0.23.13, the
+          # last gateway with the hop optional; tag and digest in
+          # scripts/chart_pin.json, via pin_bump). Do not delete these keys at the
+          # current pin: the render fails.
           agentPrompt:
             {
               host: agent-prompt,
