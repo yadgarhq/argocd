@@ -21,14 +21,21 @@ header and render flags did not change between 1795558 and main, so all three
 replays are byte-identical with no writer-format drift to explain.
 
 A GATE, NOT A HOOK: it needs helm 3.18.4 and the registry (`helm pull` of the
-parent at the target), and it reads the base and merged files from
-raw.githubusercontent.com because CI clones at depth 1.
+parent at the target). It reads the base and merged files from
+`fixtures/pin_replay/`, because CI clones at depth 1 and the network read this
+replaced (raw.githubusercontent.com) turned two bot pin PRs red on a 503
+(yaadgaar 1326). The fixtures are the git blobs themselves, named by blob id;
+`test_the_fixtures_equal_the_git_history` checks them against git where the
+commits are present, and `test_every_fixture_is_listed_and_hashes_to_its_blob_id`
+checks them anywhere.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import shutil
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
@@ -43,7 +50,49 @@ pb = importlib.util.module_from_spec(_spec)
 sys.modules["pin_bump"] = pb
 _spec.loader.exec_module(pb)
 
-RAW = "https://raw.githubusercontent.com/yadgarhq/argocd/{sha}/{path}"
+FIXTURES = GATES / "fixtures" / "pin_replay"
+REPLAY_BLOBS: dict[str, dict[str, str]] = {
+    "1795558": {
+        "applications/yadgar.yaml": "a88433be0bbb44af0688e2a810dd48cafd9926c7",
+        "scripts/chart_pin.json": "89c39f55873526412f85a6c02f19445f06d8525c",
+        "scripts/gates/yadgar_render.sha256": "dc524bd8fefc56317b66695d0774a81fc18b677a",
+        "applications/cert-manager.yaml": "993d753d893e81a5d42b9ebecdb5a5e9127aaec3",
+        "applications/envoy-gateway.yaml": "c5c1f1124ae27c55221f2d6a3445eca5a09d4f19",
+        "applications/keda.yaml": "15a2f3c0be297aaec904a92d823ad94826b65ea3",
+        "applications/mariadb-operator.yaml": "cc3ae502287732836c40b562f8c88be2433c6e8d",
+        "applications/prometheus.yaml": "9b89fbb52c871b15af14f886876b18c65e8ff907",
+    },
+    "8a2bb79": {
+        "applications/yadgar.yaml": "165f0fc25d923ac97d023a05588a9d58742a6e04",
+        "scripts/chart_pin.json": "b0b580983efe64b02211e8489a1d3f488693d1c3",
+        "scripts/gates/yadgar_render.sha256": "4e47ca3267df568feee039933496918259b783c5",
+        "applications/cert-manager.yaml": "993d753d893e81a5d42b9ebecdb5a5e9127aaec3",
+        "applications/envoy-gateway.yaml": "c5c1f1124ae27c55221f2d6a3445eca5a09d4f19",
+        "applications/keda.yaml": "15a2f3c0be297aaec904a92d823ad94826b65ea3",
+        "applications/mariadb-operator.yaml": "cc3ae502287732836c40b562f8c88be2433c6e8d",
+        "applications/prometheus.yaml": "9b89fbb52c871b15af14f886876b18c65e8ff907",
+    },
+    "36059be": {
+        "applications/yadgar.yaml": "1f873aa9276a9da086ea9a6e7fa19ad8022cbcba",
+        "scripts/chart_pin.json": "dfb7fa81bdfe1d271fe3a35db28dd227f4919a17",
+        "scripts/gates/yadgar_render.sha256": "6c21d3d61c0d5563ad314d63cd4cf52378b58e85",
+        "applications/cert-manager.yaml": "993d753d893e81a5d42b9ebecdb5a5e9127aaec3",
+        "applications/envoy-gateway.yaml": "c5c1f1124ae27c55221f2d6a3445eca5a09d4f19",
+        "applications/keda.yaml": "15a2f3c0be297aaec904a92d823ad94826b65ea3",
+        "applications/mariadb-operator.yaml": "cc3ae502287732836c40b562f8c88be2433c6e8d",
+        "applications/prometheus.yaml": "9b89fbb52c871b15af14f886876b18c65e8ff907",
+    },
+    "e7403b0": {
+        "applications/yadgar.yaml": "8892febaef6d1802e38d1c176d45b5dbdbdef7ba",
+        "scripts/chart_pin.json": "80309bd483a0d0fc807d9480d6c1b738a69f68d3",
+        "scripts/gates/yadgar_render.sha256": "85e716c4983a324fb666e9d29ab438e0f4db7b4a",
+        "applications/cert-manager.yaml": "993d753d893e81a5d42b9ebecdb5a5e9127aaec3",
+        "applications/envoy-gateway.yaml": "c5c1f1124ae27c55221f2d6a3445eca5a09d4f19",
+        "applications/keda.yaml": "15a2f3c0be297aaec904a92d823ad94826b65ea3",
+        "applications/mariadb-operator.yaml": "cc3ae502287732836c40b562f8c88be2433c6e8d",
+        "applications/prometheus.yaml": "9b89fbb52c871b15af14f886876b18c65e8ff907",
+    },
+}
 
 REPLAYS = {
     "#106": ("1795558", "0.25.12", "8a2bb79"),
@@ -68,8 +117,8 @@ CHART_DIGESTS = {
 
 
 def raw(sha: str, path: str) -> bytes:
-    with urllib.request.urlopen(RAW.format(sha=sha, path=path), timeout=30) as response:  # noqa: S310
-        return response.read()
+    """`path` as it was at commit `sha`, read from `fixtures/pin_replay/`: no network, no git history needed."""
+    return (FIXTURES / f"{REPLAY_BLOBS[sha][path]}.fixture").read_bytes()
 
 
 def with_digest(chart_pin: bytes, version: str) -> bytes:
@@ -228,3 +277,52 @@ def test_the_live_0_2_14_to_0_2_17_move_carries_no_hold(tmp_path: Path, monkeypa
         assert found["reasons"] == []
     else:
         assert [r[: len("platform: " + ONE_HELM)] for r in found["reasons"]] == ["platform: " + ONE_HELM]
+
+
+# ── the fixtures: no network, no drift ──────────────────────────────────────
+
+
+def blob_sha(data: bytes) -> str:
+    """The git blob id of `data`: what `git hash-object` prints, with no git and no object store."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324  (a git object id, not a security hash)
+
+
+def test_raw_reads_a_fixture_and_never_the_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the replay fetched the network")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    assert raw("8a2bb79", pb.CHART_PIN).startswith(b"{")
+    with pytest.raises(KeyError):
+        raw("8a2bb79", "applications/not-a-replayed-file.yaml")
+
+
+def test_every_fixture_is_listed_and_hashes_to_its_blob_id() -> None:
+    listed = {blob for files in REPLAY_BLOBS.values() for blob in files.values()}
+    on_disk = {path.name.removesuffix(".fixture"): path for path in FIXTURES.glob("*.fixture")}
+    assert sorted(on_disk) == sorted(listed)
+    assert [blob for blob, path in on_disk.items() if blob_sha(path.read_bytes()) != blob] == []
+
+
+def test_every_replayed_file_is_covered() -> None:
+    """Each (commit, file) the replay reads has a fixture: the eight pin files at each base and merged commit."""
+    paths = {pb.APPLICATION, pb.CHART_PIN, pb.TABLE, *HISTORIC_OPERATOR_APPLICATIONS}
+    commits = {commit for base, _, merged in REPLAYS.values() for commit in (base, merged)}
+    assert {commit: set(files) for commit, files in REPLAY_BLOBS.items()} == {commit: paths for commit in commits}
+
+
+def test_the_fixtures_equal_the_git_history() -> None:
+    """The fixtures cannot drift from the commits they stand for. CI clones at depth 1, so there no replayed commit
+    is present and the loop checks none: it prints `checked 0 of 4` rather than skip (`no-test-skips` forbids a skip,
+    ADR-0645: a check over nothing must say so). A full clone, a developer machine, checks every file against git."""
+    checked = 0
+    for commit, files in sorted(REPLAY_BLOBS.items()):
+        present = subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, check=False)
+        if present.returncode != 0:
+            continue
+        checked += 1
+        for path, blob in files.items():
+            shown = subprocess.run(["git", "cat-file", "blob", f"{commit}:{path}"], cwd=REPOSITORY, capture_output=True, check=True)
+            assert shown.stdout == raw(commit, path), f"{commit}:{path}"
+            assert blob_sha(shown.stdout) == blob, f"{commit}:{path}"
+    print(f"[history] fixtures compared with git at {checked} of {len(REPLAY_BLOBS)} replayed commits (a shallow clone has none)")
