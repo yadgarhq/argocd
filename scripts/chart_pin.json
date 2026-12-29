@@ -1,5 +1,5 @@
 {
-  "chart_tag": "v0.75.2",
-  "chart_digest": "sha256:4413c596bd280f9f48c7a27511a35c2927bee7e8640fe717a699f6ce8739a866",
+  "chart_tag": "v0.75.3",
+  "chart_digest": "sha256:8210cde8825e11a1317f67dbf5ecb36c0f1a46849fba18ca4624203164b4aaf4",
   "platform_version": "0.3.3"
 }
