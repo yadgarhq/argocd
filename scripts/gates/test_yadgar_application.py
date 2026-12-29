@@ -2068,6 +2068,17 @@ def write_table() -> None:
     print(f"wrote {len(rendered)} object digest(s) at {revision_of(document)} to {TABLE}")
 
 
+# yaadgaar #1335 step 1: the heat chart's schema requires `decay.factor` with no
+# default (ADR-1842), and the parent states 0.988 today. The adopter states it
+# too, so the parent can drop its default (step 2) without changing this render.
+HEAT_DECAY_FACTOR = 0.988
+
+
+def test_the_adopter_states_the_heat_decay_factor() -> None:
+    values = committed()["spec"]["source"]["helm"]["valuesObject"]
+    assert (values.get("heat") or {}).get("decay") == {"factor": HEAT_DECAY_FACTOR}
+
+
 if __name__ == "__main__":
     if sys.argv[1:] != ["--write"]:
         sys.exit("usage: python3 scripts/gates/test_yadgar_application.py --write")

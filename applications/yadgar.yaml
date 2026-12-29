@@ -791,6 +791,9 @@ spec:
         # `true` (#1191: no deploy copy owns heat-db's CR). NO `className` on
         # `heat-db`'s Cluster: the cluster default class binds, as for `tag-db`.
         heat:
+          # Restates the parent's 0.988 (ADR-1842: the heat chart requires it, no
+          # default), so the parent can drop its copy (yaadgaar #1335 step 2).
+          decay: { factor: 0.988 }
           tls:
             enabled: true
             clientAuth: "required"
