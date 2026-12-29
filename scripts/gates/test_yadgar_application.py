@@ -65,7 +65,7 @@ from test_no_two_owners import REPOSITORY, parent_render, strict_load, tuples_of
 APPLICATION = REPOSITORY / "applications" / "yadgar.yaml"
 TABLE = Path(__file__).resolve().parent / "yadgar_render.sha256"
 EXAMPLE_URL = "https://raw.githubusercontent.com/yadgarhq/chart/v{revision}/example/application.yaml"
-EXPECTED_OBJECTS = 190
+EXPECTED_OBJECTS = 192
 
 # The two paths E3 excepts, and nothing else.
 EXCEPTED = (("spec", "syncPolicy"), ("spec", "source", "helm", "valuesObject"))
@@ -283,6 +283,10 @@ CLIENT_LEAVES = {
     # pin): each module presents its own leaf (`platform` 0.3.1) to its `-db`.
     "agent-prompt": "agent-prompt-client-tls",
     "block": "block-client-tls",
+    # heat P13 (yaadgaar #1048 step 4): `heat` presents this leaf (CN
+    # `heat-caller`, `platform` 0.3.4) on both of its hops, to `memory` and to
+    # `heat-db`. Both admit only `heat-caller` on heat's verbs (ADR-1834).
+    "heat": "heat-client-tls",
 }
 
 
@@ -304,7 +308,7 @@ def test_every_issued_client_leaf_is_mounted_by_its_caller() -> None:
     expected = {("Deployment", name): leaf for name, leaf in CLIENT_LEAVES.items()} | {
         ("Job", name): leaf for name, leaf in JOB_CLIENT_LEAVES.items()
     }
-    assert issued == set(expected.values()) | PENDING_CLIENT_LEAVES
+    assert issued == set(expected.values())
     assert {caller: leaf for caller, leaf in expected.items() if leaf not in mounted.get(caller, set())} == {}
 
 
@@ -317,7 +321,7 @@ def test_every_issued_client_leaf_is_mounted_by_its_caller() -> None:
 # above. The CA root's own Secret holds the CA private key and is never named.
 SERVERS = (
     "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory", "memory-db",
-    "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db",
+    "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "heat", "heat-db",
 )
 CLIENT_CA_ENV = "LISTEN_TLS_CLIENT_CA_FILE"
 CLIENT_CA_ITEMS = [{"key": "ca.crt", "path": "ca.crt"}]
@@ -363,6 +367,13 @@ EXPECTED_CLIENT_AUTH = {server: "off" for server in SERVERS} | {
     "agent-prompt": "required",
     "block-db": "required",
     "block": "required",
+    # heat P13 (#1048 step 4): parent 0.75.6 deployed both at `off` (step 3), and
+    # no call has ever succeeded: `heat-db`'s and `memory`'s caller gates refuse
+    # every heat verb without a verified `heat-caller` name. So both move straight
+    # to `required`; ADR-0884's staging protects running traffic, and there is none.
+    # `heat` serves gRPC health only and no verb; `required` refuses any caller.
+    "heat-db": "required",
+    "heat": "required",
 }
 
 
@@ -489,6 +500,9 @@ CLIENT_HOPS = {
     # agent-prompt and block P7 (#822 step 6): each dials its `-db` alone.
     "agent-prompt": ("AGENT_PROMPT_DB",),
     "block": ("BLOCK_DB",),
+    # heat P13 (#1048 step 4): `heat` dials `memory` (`AdjustHeat`, the
+    # enumeration verb) and its `-db` (the lease), both with `heat-client-tls`.
+    "heat": ("MEMORY", "HEAT_DB"),
 }
 # THE ONE CALLER THAT IS A JOB, NOT A DEPLOYMENT (plans/the-d35-seeder.md stage
 # 7). The seeder dials `project` once per Argo sync and presents
@@ -504,20 +518,6 @@ JOB_CLIENT_HOPS = {
 JOB_CLIENT_LEAVES = {
     "seeder": "seeder-client-tls",
 }
-# HEAT P13 STEP 3, THE ONE PIN BETWEEN TWO PRs, AND NOTHING ELSE (yaadgaar #1048;
-# yadgarhq/docs plans/the-background-modules.md). Parent 0.75.6 adds `heat` and
-# `heat-db` at the parent's K-8 expand defaults: `heat` dials `memory` and
-# `heat-db` over TLS and already presents `heat-client-tls` (CN `heat-caller`,
-# `platform` 0.3.4) on both hops, but both heat servers render
-# `LISTEN_TLS_CLIENT_AUTH` "off". A values change cannot ride in a pin PR
-# (`pin_evidence.py` step 1), so the pin lands first, and the step-4 values PR
-# states the live posture (`required`, the own-leaf client CAs, the network
-# policies), moves these hops into `CLIENT_HOPS` and this leaf into
-# `CLIENT_LEAVES`, and DELETES these two sets. They are not an allowance:
-# `test_the_heat_p13_pending_hops_still_run_at_the_expand_defaults` below reds
-# the moment the values land, so this cannot outlive that PR.
-PENDING_CLIENT_HOPS = {("Deployment", "heat", "MEMORY"), ("Deployment", "heat", "HEAT_DB")}
-PENDING_CLIENT_LEAVES = {"heat-client-tls"}
 # The env-name suffixes that mark a client hop, by NAME whatever the value.
 HOP_ENV_SUFFIXES = ("_TLS_ENABLED", "_TLS_CLIENT_CERT_FILE")
 # A CALLER DIALED EVERY HOP ABOVE IN CLEARTEXT UNTIL ITS HOP STEP (PB-3, ledger
@@ -556,6 +556,7 @@ HOP_CA_SECRET = {
     "AUDIT_DB": "audit-db-tls",
     "AGENT_PROMPT_DB": "agent-prompt-db-tls",
     "BLOCK_DB": "block-db-tls",
+    "HEAT_DB": "heat-db-tls",
     "NATS": "nats-tls",
     "VALKEY": "valkey-tls",
 }
@@ -641,7 +642,7 @@ def client_identity_failures(documents: list) -> dict[str, object]:
     certificates = {d["spec"]["secretName"]: d["spec"] for d in documents if d["kind"] == "Certificate"}
     workloads = {(d["kind"], d["metadata"]["name"]): d for d in documents if d["kind"] in ("Deployment", "Job")}
     failures: dict[str, object] = {}
-    for kind, name, prefix in sorted(rendered_client_hops(documents) - pinned_hops() - PENDING_CLIENT_HOPS):
+    for kind, name, prefix in sorted(rendered_client_hops(documents) - pinned_hops()):
         failures[f"{kind}/{name}/{prefix}: not in CLIENT_HOPS"] = env_value(
             documents, kind, name, f"{prefix}_TLS_ENABLED"
         )
@@ -836,32 +837,7 @@ def test_a_missing_caller_deployment_names_its_caller(rendered: list) -> None:
 
 
 def test_the_rendered_client_hops_are_exactly_the_pinned_hops(rendered: list) -> None:
-    assert rendered_client_hops(rendered) == pinned_hops() | PENDING_CLIENT_HOPS
-
-
-def test_the_heat_p13_pending_hops_still_run_at_the_expand_defaults(rendered: list) -> None:
-    """The tripwire for `PENDING_CLIENT_HOPS`: true only at the expand defaults.
-
-    `heat` dials both hops over TLS with `heat-client-tls` mounted; both heat
-    servers render `LISTEN_TLS_CLIENT_AUTH` "off", and `memory`'s ingress
-    admits no `heat` pod. The step-4 values PR changes the last two, so this
-    reds there and the two sets go with it.
-    """
-    deployments = {d["metadata"]["name"]: d for d in rendered if d["kind"] == "Deployment"}
-    pod = deployments["heat"]["spec"]["template"]["spec"]
-    env = {e["name"]: e.get("value") for e in pod["containers"][0].get("env", [])}
-    assert {env.get(f"{prefix}_TLS_ENABLED") for _, _, prefix in PENDING_CLIENT_HOPS} == {"1"}
-    assert "heat-client-tls" in {v["secret"]["secretName"] for v in pod.get("volumes", []) if "secret" in v}
-    for server in ("heat", "heat-db"):
-        container = deployments[server]["spec"]["template"]["spec"]["containers"][0]
-        server_env = {e["name"]: e.get("value") for e in container.get("env", [])}
-        assert server_env.get("LISTEN_TLS_CLIENT_AUTH") == "off", server
-    policies = {d["metadata"]["name"]: d for d in rendered if d["kind"] == "NetworkPolicy"}
-    peers = [peer for rule in policies["memory-ingress"]["spec"]["ingress"] for peer in rule.get("from", [])]
-    assert {"podSelector": {"matchLabels": {"app": "heat"}}} not in peers
-
-
-
+    assert rendered_client_hops(rendered) == pinned_hops()
 
 
 def test_a_cache_hop_flipped_to_cleartext_names_its_hop(rendered: list) -> None:
@@ -1012,9 +988,11 @@ INGRESS_PEERS = {
     # twin alone (ADR-0938).
     "tag-ingress": (50052, {"gateway", "memory"}),
     "tag-db-ingress": (50051, {"tag"}),
-    # memory P8: `memory` admits the gateway alone; `memory-db` its twin alone;
-    # `memory` joins tag's callers (`ResolveTags`).
-    "memory-ingress": (50052, {"gateway"}),
+    # memory P8: `memory` admits the gateway; `memory-db` its twin alone;
+    # `memory` joins tag's callers (`ResolveTags`). heat P13 (#1048 step 4,
+    # #1173 item 2): `memory` also admits `heat` (`AdjustHeat`, the enumeration
+    # verb; memory's code admits `heat-caller` to those two verbs alone).
+    "memory-ingress": (50052, {"gateway", "heat"}),
     "memory-db-ingress": (50051, {"memory"}),
     # audit P7: nothing calls `audit` over gRPC yet; it admits the gateway, its one
     # future caller. `audit-db` admits its twin alone (ADR-0938).
@@ -1027,6 +1005,11 @@ INGRESS_PEERS = {
     "agent-prompt-db-ingress": (50051, {"agent-prompt"}),
     "block-ingress": (50052, {"gateway"}),
     "block-db-ingress": (50051, {"block"}),
+    # heat P13 (#1048 step 4): `heat` serves gRPC health and no verb, so its
+    # policy admits no pod to 50052 (the heat chart refuses a non-empty
+    # `clients`). `heat-db` admits its twin alone (ADR-0938).
+    "heat-ingress": (50052, set()),
+    "heat-db-ingress": (50051, {"heat"}),
 }
 
 
@@ -1090,8 +1073,9 @@ def test_a_seeder_pod_without_its_label_names_the_peer(rendered: list) -> None:
 # one archived repository, `deploy`, is left out. A repository created or
 # archived later is a values change, and this list moves with it. The audit
 # co-deploy pin (yaadgaar #840 step 4, #822 step 6) adds the six module
-# repositories it deploys; the others created since 2026-10-18 are not declared
-# yet (their own values change).
+# repositories it deploys, and the heat values step (yaadgaar #1048 step 4,
+# #1191) the two it deploys, `heat` and `heat-db`; the others created since
+# 2026-10-18 are not declared yet (their own values change).
 DECLARED_REPOSITORIES = (
     "actions",
     "agent-prompt",
@@ -1109,6 +1093,8 @@ DECLARED_REPOSITORIES = (
     "docs",
     "estate",
     "gateway",
+    "heat",
+    "heat-db",
     "iam",
     "iam-db",
     "lifecycle",
