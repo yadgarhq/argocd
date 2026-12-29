@@ -1,6 +1,6 @@
 # K3: sha256 of each object `applications/yadgar.yaml` renders, as canonical JSON.
 # Regenerate: python3 scripts/gates/test_yadgar_application.py --write
-targetRevision  0.75.3
+targetRevision  0.75.6
 2355fad035bd3696b4fc741ed21eba814d3f4941a75fa16fb16cc73d4a4f0696  /ConfigMap//audit
 d19a8a2ae018718b5fd1626dade2ec71e47cd2516e203491e319a02e4dab0968  /ConfigMap//gateway-knobs
 cfc5cdfa642b0ed8ffd280e4d28560644bd4cc3b0c570dd5b490e900d9eac0a3  /ConfigMap//nats-config
@@ -13,6 +13,7 @@ a416e832c0eca636bec0baf5834acf65d6ddd5baf209019f344717562af0dc0f  /Service//audi
 346393b888bcf9cd061c27af179eac3540b80eaa2332580bea34c61bced1492e  /Service//block
 0d3036a25173c16734775de58bc03ea32e2bcd6bc3a171182ad07b21b27aea0b  /Service//block-db
 d405ae4f8f1c5258249825d47b70d8ae8391a2fc10725fd8a745682b8fc92930  /Service//gateway
+6a7515299a0c6ce566fd88e635ecda20015c2a61a37ff63dafd69972c0837035  /Service//heat-db
 1f9f9e9e22cce6ab3fafa55822a51d7f3fbf0c79371866313a380424eb91e359  /Service//iam
 ad1e45f65a50af888903a5c6ce4add51b0baddd6f4a30acc691f82ecb91bbf02  /Service//iam-db
 96937e8916c50be9068ebfc50fcde4a3d58fb88cdfa7939cad5a9925bb965e04  /Service//memory
@@ -35,6 +36,8 @@ a904e7939bb198a2bb305d3ab7a7655d9501ab3cadddd686108e1ed9ad663a4f  /Service//valk
 a09d6e21f3be46bc1e95a3f81493a41a51535ecba1cea48c44bb1516e64f541a  /ServiceAccount//bootstrap-secrets
 6d012c7aeff46def5586b1ec58987effa4b6103328ff4b8464fec0501070b047  /ServiceAccount//envoy-gateway-probe
 6a7a4a278454ac5daad63bf6bb8c30ba6fcfdcf2194458461e9377eb6fc44769  /ServiceAccount//gateway
+c4251a4b5cd6f3464395738912a486fbe55131b13db85ad24f034b1c7202bfe3  /ServiceAccount//heat
+a3ba40e944e660e34543610d91966c959762320432eec8c54271a0202937dbf9  /ServiceAccount//heat-db
 239d033135daad1bbcae12d8e959ab193e440534b28bdd81f864e5046ac780fe  /ServiceAccount//iam
 990843d714aee5f35b771cc58b22bd1098d88ec377d1adb166707a038c14a874  /ServiceAccount//iam-db
 33138826283c4d21e31b6c63333a59a801e30470e5a1370c74683856db78647b  /ServiceAccount//memory
@@ -53,7 +56,9 @@ cb5466d6849206e5ae2ac5343a59be4253d5fdde76d4880e1b783a0d9cf236b9  apps/Deploymen
 f4ef780d91e7e9f3d42b39ad9d8cf849c0a258d36ee96121ef35994912c051f5  apps/Deployment//audit-db
 52ccf8758db999c1d97f0eccab8f8b38a5b0e9f372450a41a7d83fa2763be27b  apps/Deployment//block
 3528ed42ff138a8df524c34bf650dfe2975d78338f326cf69ad167836a503e68  apps/Deployment//block-db
-d5c639e32cfe1c7bbcec34c02026be118ef9eecd1254eacffada2e96d063e9da  apps/Deployment//gateway
+481e283252d724f5d95a9ade1d526f253af60ecf637065ca89aa34f37fc62f94  apps/Deployment//gateway
+f25ba6c65cbf068fdfdd6c82a906d66d24dd952506a75c5cebf4b8b53177e7c6  apps/Deployment//heat
+47c5f62789aa03e64fa87b418a551ab22dd0f55ae92ac11595d7b690b9baa20c  apps/Deployment//heat-db
 e344458b412f82889350bdf2ab1a99a6bc3b85c445453d1ad421aebeee2783a7  apps/Deployment//iam
 47c14b1e91f2d65e525318c1e0bf9e33c6270d46f5b57fd5cebb51c954e2161a  apps/Deployment//iam-db
 e240024bf172e6d8396408ab990f24f288ad5a2121c66bf9e759d000e17032ad  apps/Deployment//memory
@@ -82,6 +87,9 @@ d7d58e1c6e15c66b40ad65b344b868a888743cf6c58dc6c77914a1cdd0a6338c  cert-manager.i
 795a3fa2a8b7daf783e51fd0fee7e9920cf85d860564eae829767c93ce474c82  cert-manager.io/Certificate//block-tls
 b093309ad62ed2e5d44df841662f9800f1e3384b804d07e8c4eb8b30e384e824  cert-manager.io/Certificate//gateway-client-tls
 ab4003f24f3b971e197cfceb2b276b5ed7bc04e435803d47d94015c399634556  cert-manager.io/Certificate//gateway-tls
+bcf26bf4e7964d3af8fc5460082ed51af63afdad58974597c35120eb534203a4  cert-manager.io/Certificate//heat-client-tls
+0891dc82c5613531c139b9af1827f569c675d7cd5272d14b267fb977082b4e90  cert-manager.io/Certificate//heat-db-tls
+2849d16a83bd7dd15db0a9f42300757d7fa6b37458a878aeca88759fd159c356  cert-manager.io/Certificate//heat-tls
 e146479b3bfe3771c37cae061508deb5353824e7af5f4c09196a3e0bbe30565d  cert-manager.io/Certificate//iam-client-tls
 f16d72f4d2e643d41f5ffa5b37f89e85ecd392855db02ea402ac5eca95fd6bc7  cert-manager.io/Certificate//iam-db-tls
 b8ea4901c8b609646083619b04fd99a2e9bf8d79b2fbe55dc0b37ed81a589c11  cert-manager.io/Certificate//iam-tls
@@ -112,6 +120,7 @@ f0286700da9644f4b2f60ce17fe9c693f2356e497b8ba4f7286091c275ce0af6  gateway.networ
 ac4568cdaa216acaa7503389260ed6b98ff5b409b770625b9ae2512a308d55e0  k8s.mariadb.com/MariaDB//agent-prompt-db-mariadb
 24fedd56dd282e95291055ded9b683f1684d81e9ff3438c665768bcde2430c02  k8s.mariadb.com/MariaDB//audit-db-mariadb
 070aca1760f41bb882702922d9452757a3080bd3eac978d1dbe66eca691891c8  k8s.mariadb.com/MariaDB//block-db-mariadb
+4969a22e67c0420ef24448206ba84eb1ea02f57be293c018ab862fb001e9a3b0  k8s.mariadb.com/MariaDB//heat-db-mariadb
 5771d514dca8963cbd78d7686b74f5f211643d165414968f05090ca174d3a8c0  k8s.mariadb.com/MariaDB//iam-db-mariadb
 b217dc00fcd1433cae1dba002cd3c86185eb0e8eac3e73f438b3f2a8f42663dd  k8s.mariadb.com/MariaDB//project-db-mariadb
 7a40d6228c45e952308b28a85280119fbc3b506eb6081fa4df1dd91f46200f40  k8s.mariadb.com/MariaDB//tag-db-mariadb
@@ -123,6 +132,7 @@ a0a04245d62e61885fcf12c3e1d90164a59ce73e382d0b88b49a20ad6b9da695  keda.sh/Scaled
 e0cd66b31f88220c6fc5dee6538ff7f7ec98d5c0ec07f31556fbec684d0a8998  keda.sh/ScaledObject//block
 ec85ee3a48772e6bb8154b644248415a43551e6d34b69c148fc6ad33ee5555a8  keda.sh/ScaledObject//block-db
 18ba3d3d73897c4401f06f4d2bee0c06a60516ddc1d3de3a4fb8cb58b256e657  keda.sh/ScaledObject//gateway
+92dee5ab6a8500c3145b9dd5cb752c091d536fd5c888b0657323a766fce77b4f  keda.sh/ScaledObject//heat-db
 ebc70217904fc2a2d5774cf1d2c3f31e81a28a0422de73a6a84eaf635fd1cc8c  keda.sh/ScaledObject//iam
 8255672ae0e11ff2695759c024efb8ef2ae4ff1f53fc82868d884ae3fe31e69d  keda.sh/ScaledObject//iam-db
 0b6f451e0b81285a9c3dd368b23015aaef981eb49f520e5c75ab26ec7459f4fb  keda.sh/ScaledObject//memory
@@ -160,6 +170,8 @@ ec6d536e855f9b6015f88264d969c44a9dd784b678d6cbef016ed2a38b7c5818  policy/PodDisr
 d7e92b7388db87a8d7f75a60a1081945b31bf3c932e0660d3c21614f9f5ee56a  policy/PodDisruptionBudget//block
 e843a5eaeecc6ac55a623c471c095a0be8ecc8bd98f3dd7c671a15fee0a6aebc  policy/PodDisruptionBudget//block-db
 1f544a25804219220b246c30755b0e93506140fb2089b27117cde4cc901c11d5  policy/PodDisruptionBudget//gateway
+009e030c17aac5b6dc64548e4a7ef2c49c1cba68a5df32974b18d27cfc26c3a0  policy/PodDisruptionBudget//heat
+e3d41ad6d21af87918f767074ef1eaa0a243fc59cf63faf3744bdd9982139f82  policy/PodDisruptionBudget//heat-db
 e8741e373decb4e90c68977ab5bdddf0a9e8db5f68bdfa34dff12394e3172680  policy/PodDisruptionBudget//iam
 fb6b3a4b7a458c9ca7980f865b8fbb396736a84863a60b44f69e4847c8f73889  policy/PodDisruptionBudget//iam-db
 d5c5500fa732fc2b1e27417f22e4715f5b631f81e7ce31eca24cc85340396a0e  policy/PodDisruptionBudget//memory

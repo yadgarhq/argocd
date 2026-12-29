@@ -65,7 +65,7 @@ from test_no_two_owners import REPOSITORY, parent_render, strict_load, tuples_of
 APPLICATION = REPOSITORY / "applications" / "yadgar.yaml"
 TABLE = Path(__file__).resolve().parent / "yadgar_render.sha256"
 EXAMPLE_URL = "https://raw.githubusercontent.com/yadgarhq/chart/v{revision}/example/application.yaml"
-EXPECTED_OBJECTS = 178
+EXPECTED_OBJECTS = 190
 
 # The two paths E3 excepts, and nothing else.
 EXCEPTED = (("spec", "syncPolicy"), ("spec", "source", "helm", "valuesObject"))
@@ -304,7 +304,7 @@ def test_every_issued_client_leaf_is_mounted_by_its_caller() -> None:
     expected = {("Deployment", name): leaf for name, leaf in CLIENT_LEAVES.items()} | {
         ("Job", name): leaf for name, leaf in JOB_CLIENT_LEAVES.items()
     }
-    assert issued == set(expected.values())
+    assert issued == set(expected.values()) | PENDING_CLIENT_LEAVES
     assert {caller: leaf for caller, leaf in expected.items() if leaf not in mounted.get(caller, set())} == {}
 
 
@@ -504,6 +504,20 @@ JOB_CLIENT_HOPS = {
 JOB_CLIENT_LEAVES = {
     "seeder": "seeder-client-tls",
 }
+# HEAT P13 STEP 3, THE ONE PIN BETWEEN TWO PRs, AND NOTHING ELSE (yaadgaar #1048;
+# yadgarhq/docs plans/the-background-modules.md). Parent 0.75.6 adds `heat` and
+# `heat-db` at the parent's K-8 expand defaults: `heat` dials `memory` and
+# `heat-db` over TLS and already presents `heat-client-tls` (CN `heat-caller`,
+# `platform` 0.3.4) on both hops, but both heat servers render
+# `LISTEN_TLS_CLIENT_AUTH` "off". A values change cannot ride in a pin PR
+# (`pin_evidence.py` step 1), so the pin lands first, and the step-4 values PR
+# states the live posture (`required`, the own-leaf client CAs, the network
+# policies), moves these hops into `CLIENT_HOPS` and this leaf into
+# `CLIENT_LEAVES`, and DELETES these two sets. They are not an allowance:
+# `test_the_heat_p13_pending_hops_still_run_at_the_expand_defaults` below reds
+# the moment the values land, so this cannot outlive that PR.
+PENDING_CLIENT_HOPS = {("Deployment", "heat", "MEMORY"), ("Deployment", "heat", "HEAT_DB")}
+PENDING_CLIENT_LEAVES = {"heat-client-tls"}
 # The env-name suffixes that mark a client hop, by NAME whatever the value.
 HOP_ENV_SUFFIXES = ("_TLS_ENABLED", "_TLS_CLIENT_CERT_FILE")
 # A CALLER DIALED EVERY HOP ABOVE IN CLEARTEXT UNTIL ITS HOP STEP (PB-3, ledger
@@ -627,7 +641,7 @@ def client_identity_failures(documents: list) -> dict[str, object]:
     certificates = {d["spec"]["secretName"]: d["spec"] for d in documents if d["kind"] == "Certificate"}
     workloads = {(d["kind"], d["metadata"]["name"]): d for d in documents if d["kind"] in ("Deployment", "Job")}
     failures: dict[str, object] = {}
-    for kind, name, prefix in sorted(rendered_client_hops(documents) - pinned_hops()):
+    for kind, name, prefix in sorted(rendered_client_hops(documents) - pinned_hops() - PENDING_CLIENT_HOPS):
         failures[f"{kind}/{name}/{prefix}: not in CLIENT_HOPS"] = env_value(
             documents, kind, name, f"{prefix}_TLS_ENABLED"
         )
@@ -822,7 +836,29 @@ def test_a_missing_caller_deployment_names_its_caller(rendered: list) -> None:
 
 
 def test_the_rendered_client_hops_are_exactly_the_pinned_hops(rendered: list) -> None:
-    assert rendered_client_hops(rendered) == pinned_hops()
+    assert rendered_client_hops(rendered) == pinned_hops() | PENDING_CLIENT_HOPS
+
+
+def test_the_heat_p13_pending_hops_still_run_at_the_expand_defaults(rendered: list) -> None:
+    """The tripwire for `PENDING_CLIENT_HOPS`: true only at the expand defaults.
+
+    `heat` dials both hops over TLS with `heat-client-tls` mounted; both heat
+    servers render `LISTEN_TLS_CLIENT_AUTH` "off", and `memory`'s ingress
+    admits no `heat` pod. The step-4 values PR changes the last two, so this
+    reds there and the two sets go with it.
+    """
+    deployments = {d["metadata"]["name"]: d for d in rendered if d["kind"] == "Deployment"}
+    pod = deployments["heat"]["spec"]["template"]["spec"]
+    env = {e["name"]: e.get("value") for e in pod["containers"][0].get("env", [])}
+    assert {env.get(f"{prefix}_TLS_ENABLED") for _, _, prefix in PENDING_CLIENT_HOPS} == {"1"}
+    assert "heat-client-tls" in {v["secret"]["secretName"] for v in pod.get("volumes", []) if "secret" in v}
+    for server in ("heat", "heat-db"):
+        container = deployments[server]["spec"]["template"]["spec"]["containers"][0]
+        server_env = {e["name"]: e.get("value") for e in container.get("env", [])}
+        assert server_env.get("LISTEN_TLS_CLIENT_AUTH") == "off", server
+    policies = {d["metadata"]["name"]: d for d in rendered if d["kind"] == "NetworkPolicy"}
+    peers = [peer for rule in policies["memory-ingress"]["spec"]["ingress"] for peer in rule.get("from", [])]
+    assert {"podSelector": {"matchLabels": {"app": "heat"}}} not in peers
 
 
 
