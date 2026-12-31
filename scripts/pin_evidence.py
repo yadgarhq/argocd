@@ -1184,6 +1184,8 @@ def judge(
             if differs
             else None
         )
+    except pb.ShapeRefusal:
+        raise  # an alias fan-out or runaway nesting fails the job on any head, never a warning: `main` names it and exits 1
     except (pb.Refused, subprocess.CalledProcessError, OSError) as error:
         problem = f"the three mechanical files could not be regenerated for {target}: {error}"
     if problem:
