@@ -28,7 +28,7 @@ One constructed case per arm:
   env read, which stay NEEDS-HUMAN); a swap to another repository and a
   registry lock line stay NEEDS-HUMAN; a DaemonSet and a swap inside the registry are
   NEEDS-HUMAN; an initContainer image is judged as a container image is (seeds P10), and one of
-  no parent dependency (the starter corpus) or of a CronJob (#715) stays NEEDS-HUMAN; a platform move is left to the operator evidence (car C10,
+  no parent dependency (the starter corpus) stays NEEDS-HUMAN; a CronJob image (#715) at `spec.jobTemplate.spec.template.spec` gets the same per-image rules as a Deployment image, and every other CronJob field stays NEEDS-HUMAN; a platform move is left to the operator evidence (car C10,
   `test_pin_platform.py`);
 - E1 rollout tuning (Max ruled 2026-11-07, argocd#215): `spec.minReadySeconds`
   of an apps/v1 Deployment or StatefulSet, as a whole number in 0..2**31-1 or
@@ -433,17 +433,146 @@ def test_an_init_container_image_change_on_a_daemon_set_is_needs_human() -> None
     assert any("DaemonSet" in r and "initContainers" in r for r in verdict.reasons), verdict.reasons
 
 
-def test_a_cron_job_init_container_image_change_is_still_needs_human() -> None:
-    """#715 is not folded in: a CronJob is no workload kind, and its pod spec is under `spec.jobTemplate`."""
+def cron_job(image: str, *, init_image: str | None = None, change=None) -> dict:
+    """A batch/v1 CronJob whose pod spec sits under `spec.jobTemplate.spec.template.spec` (#715)."""
+    pod = {
+        "containers": [{"name": "ship", "image": image, "command": ["ship"], "args": ["--all"], "env": [{"name": "LISTEN", "value": ":1"}]}],
+        "serviceAccountName": "ship",
+        "volumes": [{"name": "data", "emptyDir": {}}],
+    }
+    if init_image:
+        pod["initContainers"] = [{"name": "prep", "image": init_image}]
+    document = {
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {"name": "ship"},
+        "spec": {"schedule": "0 * * * *", "concurrencyPolicy": "Forbid", "jobTemplate": {"spec": {"template": {"spec": pod}}}},
+    }
+    if change:
+        change(document)
+    return document
 
-    def cron(image: str) -> list:
-        job = workload("Job", "gateway", image, "initContainers")
-        cron_job = {"apiVersion": "batch/v1", "kind": "CronJob", "metadata": {"name": "gateway"}, "spec": {"jobTemplate": {"spec": job["spec"]}}}
-        return render_at("0.12.10")[1:] + [cron_job]
 
-    verdict = classify(two_helms(cron(gateway_image("0.12.10")), cron(gateway_image("0.12.11"))))
+def cron_renders(old: dict, new: dict) -> dict:
+    return two_helms(render_at("0.12.10") + [old], render_at("0.12.11") + [new])
+
+
+def cron_pod(document: dict) -> dict:
+    return document["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+
+
+def test_a_cron_job_image_only_change_to_its_module_tag_digest_is_accept() -> None:
+    """#715: a CronJob image gets the checks a Deployment image gets, at its own path."""
+    verdict = classify(cron_renders(cron_job(gateway_image("0.12.10")), cron_job(gateway_image("0.12.11"))))
+    assert verdict.reasons == [] and verdict.accept
+    assert [(c["object"], c["field"], c["module"]) for c in verdict.changed if "CronJob" in c["object"]] == [
+        ("batch/CronJob//ship", "spec.jobTemplate.spec.template.spec.containers[0].image", "gateway")
+    ]
+
+
+def test_a_cron_job_init_container_image_change_is_accept() -> None:
+    old = cron_job(gateway_image("0.12.10"), init_image=gateway_image("0.12.10"))
+    new = cron_job(gateway_image("0.12.10"), init_image=gateway_image("0.12.11"))
+    verdict = classify(two_helms(render_at("0.12.11") + [old], render_at("0.12.11") + [new]), old_modules={**OLD_MODULES, "gateway": "0.12.10"})
+    assert verdict.accept, verdict.reasons
+    assert [c["field"] for c in verdict.changed] == ["spec.jobTemplate.spec.template.spec.initContainers[0].image"]
+
+
+def _set(path: tuple, value):
+    def change(document: dict) -> None:
+        node = document
+        for part in path[:-1]:
+            node = node[part]
+        node[path[-1]] = value
+
+    return change
+
+
+POD = ("spec", "jobTemplate", "spec", "template", "spec")
+
+
+@pytest.mark.parametrize(
+    ("label", "change", "field"),
+    [
+        ("schedule", _set(("spec", "schedule"), "5 * * * *"), "spec.schedule"),
+        ("concurrencyPolicy", _set(("spec", "concurrencyPolicy"), "Allow"), "spec.concurrencyPolicy"),
+        ("command", lambda d: cron_pod(d)["containers"][0].update(command=["sh"]), "containers[0].command"),
+        ("args", lambda d: cron_pod(d)["containers"][0].update(args=["--evil"]), "containers[0].args"),
+        ("env", lambda d: cron_pod(d)["containers"][0]["env"].append({"name": "X", "value": "y"}), "containers[0].env"),
+        ("volumes", lambda d: cron_pod(d)["volumes"].append({"name": "h", "hostPath": {"path": "/"}}), "volumes"),
+        ("serviceAccountName", _set(POD + ("serviceAccountName",), "admin"), "serviceAccountName"),
+        ("pod securityContext", lambda d: cron_pod(d).update(securityContext={"runAsUser": 0}), "securityContext"),
+        ("container securityContext", lambda d: cron_pod(d)["containers"][0].update(securityContext={"privileged": True}), "containers[0].securityContext"),
+        ("container added", lambda d: cron_pod(d)["containers"].append({"name": "x", "image": "busybox:1"}), "containers"),
+    ],
+)
+def test_a_cron_job_field_beside_the_image_is_needs_human(label: str, change, field: str) -> None:
+    new = cron_job(gateway_image("0.12.11"), change=change)
+    verdict = classify(cron_renders(cron_job(gateway_image("0.12.10")), new))
+    assert not verdict.accept, label
+    assert any("CronJob" in r and field in r and "changed" in r for r in verdict.reasons), (label, verdict.reasons)
+
+
+def test_a_cron_job_field_change_without_an_image_move_is_needs_human() -> None:
+    old = cron_job(gateway_image("0.12.10"))
+    new = cron_job(gateway_image("0.12.10"), change=_set(("spec", "schedule"), "5 * * * *"))
+    verdict = classify(cron_renders(old, new))
     assert not verdict.accept
-    assert any("CronJob" in r and "initContainers" in r for r in verdict.reasons), verdict.reasons
+    assert any("spec.schedule" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_cron_job_image_repository_move_is_needs_human() -> None:
+    """Moved inside the registry (iam's repository under a gateway digest): the repository changed."""
+    new = cron_job(f"ghcr.io/yadgarhq/iam@{DIGEST[('gateway', '0.12.11')]}")
+    verdict = classify(cron_renders(cron_job(gateway_image("0.12.10")), new))
+    assert not verdict.accept
+    assert any("CronJob" in r and "repository changed" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_cron_job_image_of_a_foreign_repository_is_needs_human() -> None:
+    old = cron_job(f"ghcr.io/elsewhere/gateway@{DIGEST[('gateway', '0.12.10')]}")
+    new = cron_job(f"ghcr.io/elsewhere/gateway@{DIGEST[('gateway', '0.12.11')]}")
+    verdict = classify(cron_renders(old, new))
+    assert not verdict.accept
+    assert any("CronJob" in r and "is not ghcr.io/yadgarhq/<module>" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_cron_job_image_of_no_parent_dependency_is_needs_human() -> None:
+    old = cron_job("ghcr.io/yadgarhq/tools@sha256:" + "a" * 64)
+    new = cron_job("ghcr.io/yadgarhq/tools@sha256:" + "b" * 64)
+    verdict = classify(cron_renders(old, new))
+    assert not verdict.accept
+    assert any("CronJob" in r and "no dependency of the parent" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_cron_job_digest_that_is_not_the_tag_digest_is_needs_human() -> None:
+    new = cron_job("ghcr.io/yadgarhq/gateway@sha256:" + "9" * 64)
+    verdict = classify(cron_renders(cron_job(gateway_image("0.12.10")), new))
+    assert not verdict.accept
+    assert any("CronJob" in r and "gateway:0.12.11" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_the_cron_job_path_is_admitted_for_a_cron_job_only() -> None:
+    """Kind and path pair up: a Deployment never gets the CronJob path, a CronJob never the pod-template one."""
+    cron_path = "spec.jobTemplate.spec.template.spec.containers[0].image"
+    assert pb.is_image_field("CronJob", cron_path)
+    assert not pb.is_image_field("CronJob", "spec.template.spec.containers[0].image")
+    for kind in ("Deployment", "StatefulSet", "Job", "DaemonSet"):
+        assert not pb.is_image_field(kind, cron_path), kind
+    for path in (
+        "spec.jobTemplate.spec.template.spec.ephemeralContainers[0].image",
+        "x.spec.jobTemplate.spec.template.spec.containers[0].image",
+        "spec.jobTemplate.spec.template.spec.containers[0].image.x",
+        "spec.jobTemplate.spec.template.spec.containers[0].command",
+        "spec.jobTemplate.spec.containers[0].image",
+    ):
+        assert not pb.is_image_field("CronJob", path), path
+
+
+def test_a_cron_job_container_env_is_audited_as_a_deployment_container_env_is() -> None:
+    """E3 reads the env of every container that runs the module's image; a CronJob's is one of them."""
+    document = cron_job(gateway_image("0.12.11"))
+    assert pb.rendered_env([document], "gateway") == {"LISTEN"}
 
 
 def test_the_image_field_is_anchored_and_admits_containers_and_init_containers_only() -> None:

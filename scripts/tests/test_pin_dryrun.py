@@ -963,6 +963,145 @@ def test_the_module_image_rule_is_anchored_and_admits_init_containers() -> None:
         assert not pin_dryrun.MODULE_IMAGE_PATH.fullmatch(path), path
 
 
+# #715: a CronJob is a workload kind. Its pod spec sits under `spec.jobTemplate`, and its images get the
+# image rule every other workload image gets; every other CronJob field is outside it. `READS` does not
+# name CronJob yet (the render holds none, `test_pin_dryrun_kinds.py` fails an unused entry), so these
+# tests add it for their own duration.
+
+CRON_OLD = "ghcr.io/yadgarhq/gateway:0.12.13@sha256:" + "a" * 64
+CRON_POD = ("spec", "jobTemplate", "spec", "template", "spec")
+
+
+def cron_job(image: str) -> dict:
+    pod = {"restartPolicy": "Never", "containers": [{"name": "ship", "image": image, "args": ["--all"]}], "serviceAccountName": "gateway"}
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {"name": "ship"},
+        "spec": {"schedule": "0 * * * *", "jobTemplate": {"spec": {"template": {"spec": pod}}}},
+    }
+
+
+def cron_live(document: dict) -> dict:
+    item = copy.deepcopy(document)
+    item["metadata"] = {"name": "ship", "namespace": "yadgar", "annotations": {"argocd.argoproj.io/tracking-id": "yadgar:batch/CronJob:yadgar/ship"}}
+    return item
+
+
+@pytest.fixture
+def cron_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(pin_dryrun.READS, ("batch", "CronJob"), ("cronjobs.batch", True))
+
+
+def cron_judged(repo: Path, head_cron: dict, *, modules: dict | None = None) -> dict:
+    base = base_documents() + [cron_job(CRON_OLD)]
+    head = head_documents() + [head_cron]
+    live = live_objects()
+    live["cronjobs.batch -n yadgar"] = {"apiVersion": "v1", "items": [cron_live(cron_job(CRON_OLD))]}
+    sha = pin_branch(repo, table_docs=head)
+    return run(repo, sha, kubectl=Kubectl(live), render=Render({PIN: base, TARGET: head}), modules_of=lambda target: modules or dict(MODULES))
+
+
+def cron_with(change) -> dict:
+    document = cron_job("ghcr.io/yadgarhq/gateway:0.12.14@sha256:" + "e" * 64)
+    change(document)
+    return document
+
+
+def cron_set(path: tuple, value):
+    def change(document: dict) -> None:
+        node = document
+        for part in path[:-1]:
+            node = node[part]
+        node[path[-1]] = value
+
+    return change
+
+
+def test_the_cron_job_module_image_rule_is_anchored_and_kind_bound() -> None:
+    path = "spec.jobTemplate.spec.template.spec.containers[0].image"
+    init_path = "spec.jobTemplate.spec.template.spec.initContainers[2].image"
+    assert pin_dryrun.module_image_path("CronJob", path) and pin_dryrun.module_image_path("CronJob", init_path)
+    assert not pin_dryrun.module_image_path("CronJob", "spec.template.spec.containers[0].image")
+    for kind in ("Deployment", "StatefulSet", "Job", "DaemonSet"):
+        assert not pin_dryrun.module_image_path(kind, path), kind
+    for bad in (
+        "x." + path,
+        path + ".x",
+        "spec.jobTemplate.spec.template.spec.ephemeralContainers[0].image",
+        "spec.jobTemplate.spec.template.spec.containers[0].command",
+    ):
+        assert not pin_dryrun.module_image_path("CronJob", bad), bad
+    assert pin_dryrun.module_image_path("Deployment", "spec.template.spec.containers[0].image")
+
+
+def test_an_admission_webhook_on_cron_jobs_is_watched() -> None:
+    assert pin_dryrun._matches({"apiGroups": ["batch"], "resources": ["cronjobs"]})
+
+
+def test_a_cron_job_image_move_alone_is_green_in_both_diffs(repo: Path, cron_reads: None) -> None:
+    result = cron_judged(repo, cron_with(lambda d: None))
+    assert result["result"] == "green", result["problems"]
+    assert {"key": "batch/CronJob//ship", "paths": ["spec.jobTemplate.spec.template.spec.containers[0].image"]} in result["objects"]
+
+
+@pytest.mark.parametrize(
+    ("label", "change", "field"),
+    [
+        ("schedule", cron_set(("spec", "schedule"), "5 * * * *"), "spec.schedule"),
+        ("args", lambda d: d["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0].update(args=["--evil"]), "containers[0].args"),
+        ("command", lambda d: d["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0].update(command=["sh"]), "containers[0].command"),
+        ("env", lambda d: d["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0].update(env=[{"name": "X", "value": "y"}]), "containers[0].env"),
+        ("volumes", lambda d: d["spec"]["jobTemplate"]["spec"]["template"]["spec"].update(volumes=[{"name": "h", "hostPath": {"path": "/"}}]), "spec.volumes"),
+        ("serviceAccountName", cron_set(CRON_POD + ("serviceAccountName",), "admin"), "serviceAccountName"),
+        ("securityContext", lambda d: d["spec"]["jobTemplate"]["spec"]["template"]["spec"].update(securityContext={"runAsUser": 0}), "securityContext"),
+    ],
+)
+def test_a_cron_job_field_beside_the_image_is_red(repo: Path, cron_reads: None, label: str, change, field: str) -> None:
+    result = cron_judged(repo, cron_with(change))
+    assert result["result"] == "red", label
+    assert any("batch/CronJob//ship" in p and field in p for p in result["problems"]), (label, result["problems"])
+
+
+def test_a_cron_job_image_repository_move_is_red(repo: Path, cron_reads: None) -> None:
+    result = cron_judged(repo, cron_with(cron_set(CRON_POD + ("containers",), [{"name": "ship", "image": "docker.io/evil/gw:1", "args": ["--all"]}])))
+    assert result["result"] == "red"
+    assert any("batch/CronJob//ship" in p and "repository" in p for p in result["problems"]), result["problems"]
+
+
+def test_a_cron_job_image_moved_to_another_module_of_the_registry_is_red(repo: Path, cron_reads: None) -> None:
+    """Inside the registry and a parent dependency, but the repository is not the one that runs now."""
+    swapped = cron_with(cron_set(CRON_POD + ("containers",), [{"name": "ship", "image": "ghcr.io/yadgarhq/wait:0.1.1@sha256:" + "d" * 64, "args": ["--all"]}]))
+    result = cron_judged(repo, swapped)
+    assert result["result"] == "red"
+    assert any("head diff image" in p and "batch/CronJob//ship" in p and "repository moved" in p for p in result["problems"]), result["problems"]
+    assert any("render diff" in p and "image repository moved" in p for p in result["problems"]), result["problems"]
+
+
+def test_a_cron_job_image_of_no_parent_dependency_is_red(repo: Path, cron_reads: None) -> None:
+    """The same repository, but the head chart's dependencies do not name its module (`tools`)."""
+    base_image = "ghcr.io/yadgarhq/tools:1@sha256:" + "a" * 64
+    head_image = "ghcr.io/yadgarhq/tools:2@sha256:" + "b" * 64
+    base, head = base_documents() + [cron_job(base_image)], head_documents() + [cron_job(head_image)]
+    live = live_objects()
+    live["cronjobs.batch -n yadgar"] = {"apiVersion": "v1", "items": [cron_live(cron_job(base_image))]}
+    sha = pin_branch(repo, table_docs=head)
+    result = run(repo, sha, kubectl=Kubectl(live), render=Render({PIN: base, TARGET: head}))
+    assert result["result"] == "red"
+    assert any("tools" in p and "no dependency of the parent" in p for p in result["problems"]), result["problems"]
+
+
+def test_a_cron_job_foreign_registry_image_is_red(repo: Path, cron_reads: None) -> None:
+    base_image, head_image = "ghcr.io/elsewhere/gw:1@sha256:" + "a" * 64, "ghcr.io/elsewhere/gw:2@sha256:" + "b" * 64
+    base, head = base_documents() + [cron_job(base_image)], head_documents() + [cron_job(head_image)]
+    live = live_objects()
+    live["cronjobs.batch -n yadgar"] = {"apiVersion": "v1", "items": [cron_live(cron_job(base_image))]}
+    sha = pin_branch(repo, table_docs=head)
+    result = run(repo, sha, kubectl=Kubectl(live), render=Render({PIN: base, TARGET: head}))
+    assert result["result"] == "red"
+    assert any("elsewhere/gw" in p and "is not ghcr.io/yadgarhq/<module>" in p for p in result["problems"]), result["problems"]
+
+
 def test_a_downgrade_is_refused(repo: Path) -> None:
     result = run(repo, pin_branch(repo, target="0.25.14", table_docs=base_documents()), kubectl=NoCluster())
     assert result["result"] == "refused"
