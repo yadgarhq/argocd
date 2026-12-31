@@ -488,6 +488,20 @@ def strict_json(text: str | bytes):
     return json.loads(text, object_pairs_hook=_strict_pairs)
 
 
+# A YAML alias is not copied at load, so `a1: [*a0, *a0]` doubled level after level is a few hundred bytes that a walk
+# visits 2**N times, and `a: &x [*x]` is a node that contains itself (yaadgaar 598; estate#148). MEASURED 2026-12-31 on
+# argocd a4c3c07, `applications/*.yaml` and `projects/root.yaml`: the largest composed document, keys counted, is 1377
+# nodes, 12 levels deep (`applications/yadgar.yaml`). The budget is 7x that and the depth cap 5x; the same numbers as
+# `settled_gate` and `pin_evidence`. Both are problems when exceeded, so the caller refuses, never passes.
+MAX_NODES = 10_000
+MAX_DEPTH = 64
+_BUDGET_WHY = "a self-referencing YAML alias or runaway nesting; refused"
+
+
+class _Overrun(Exception):
+    """The walk ran past its budget; the message is the problem to report."""
+
+
 def yaml_ambiguities(text: str) -> list[str]:
     """Every construct in `text` two YAML readers may read apart, or [] when it parses one way only."""
     yaml = _load("yaml")
@@ -501,6 +515,8 @@ def yaml_ambiguities(text: str) -> list[str]:
         documents = list(yaml.compose_all(text))
     except yaml.YAMLError as error:
         return [*problems, f"does not parse: {type(error).__name__}"]
+    except RecursionError:
+        return [*problems, f"nests without end (RecursionError): runaway nesting, {_BUDGET_WHY}"]
     names = {
         yaml.AnchorToken: "an anchor", yaml.AliasToken: "an alias", yaml.TagToken: "an explicit tag",
         yaml.DirectiveToken: "a directive", yaml.DocumentStartToken: "an explicit document marker",
@@ -513,7 +529,14 @@ def yaml_ambiguities(text: str) -> list[str]:
     if len(documents) != 1:
         problems.append(f"{len(documents)} documents, not 1")
 
-    def walk(node, where: str) -> None:
+    visits = [0]
+
+    def walk(node, where: str, depth: int = 1) -> None:
+        visits[0] += 1
+        if visits[0] > MAX_NODES:
+            raise _Overrun(f"expands past {MAX_NODES} nodes: a YAML alias fan-out or an oversized value; refused")
+        if depth > MAX_DEPTH:
+            raise _Overrun(f"nests without end (RecursionError): deeper than {MAX_DEPTH} levels, {_BUDGET_WHY}")
         if isinstance(node, yaml.MappingNode):
             keys: set = set()
             for key, value in node.value:
@@ -523,16 +546,20 @@ def yaml_ambiguities(text: str) -> list[str]:
                     if key.value in keys:
                         problems.append(f"duplicate key {key.value!r} at {where or '<root>'}")
                     keys.add(key.value)
-                walk(key, where)
-                walk(value, f"{where}.{getattr(key, 'value', '?')}".lstrip("."))
+                walk(key, where, depth + 1)
+                walk(value, f"{where}.{getattr(key, 'value', '?')}".lstrip("."), depth + 1)
         elif isinstance(node, yaml.SequenceNode):
             for i, item in enumerate(node.value):
-                walk(item, f"{where}[{i}]")
+                walk(item, f"{where}[{i}]", depth + 1)
         elif isinstance(node, yaml.ScalarNode) and node.style is None and AMBIGUOUS_SCALAR.fullmatch(node.value):
             problems.append(f"plain scalar {node.value!r} at {where or '<root>'} reads differently in YAML 1.1 and 1.2")
 
-    for document in documents:
-        walk(document, "")
+    try:
+        for document in documents:
+            visits[0] = 0
+            walk(document, "")
+    except _Overrun as overrun:
+        problems.append(str(overrun))
     return problems
 
 

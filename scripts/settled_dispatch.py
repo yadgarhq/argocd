@@ -81,6 +81,8 @@ def epoch(repo: Path, sha: str, runner: Callable = subprocess.run) -> dict | Non
     application = settled_gate.read_at(repo, sha, settled_gate.APPLICATION, runner)
     try:
         key = settled_gate.render_key(table, application)
+    except settled_gate.ShapeRefusal:
+        raise  # an alias fan-out or runaway nesting is a failing run, not "no K": `main` names it and exits 1
     except settled_gate.KeyRefusal:
         return None
     if key is None:
@@ -192,6 +194,9 @@ def main(
                 interval=args.interval,
                 grace=args.grace,
             )
+    except settled_gate.ShapeRefusal as refusal:
+        print(f"REFUSED: {refusal}", file=sys.stderr)
+        return 1
     except settled_gate.InfrastructureError as error:
         print(f"INFRASTRUCTURE FAILURE: {error}", file=sys.stderr)
         return 3
