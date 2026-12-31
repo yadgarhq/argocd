@@ -108,12 +108,24 @@ def run(body: str, mount: str, directory: Path) -> subprocess.CompletedProcess:
     return subprocess.run(["sh", "-c", local], capture_output=True, text=True, timeout=30, check=False)
 
 
+def mount_as_kubelet(directory: Path, key: str, value: str) -> None:
+    """Lay a key out the way the kubelet does: `<key>` is a SYMLINK to `..data/<key>`.
+
+    A plain file here hid the bug where `stat -c %s` (no `-L`) reported the symlink's own length
+    (`..data/<key>` = 11 to 29 bytes) instead of the value's.
+    """
+    data = directory / "..data"
+    data.mkdir(exist_ok=True)
+    (data / key).write_text(value)
+    (directory / key).symlink_to(f"..data/{key}")
+
+
 def fill(directory: Path, keys: list[str], empty: tuple[str, ...] = ()) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     for key in keys:
         # The private key is padded past the 1000-byte floor; the sentinel still marks every value.
         value = SENTINEL * 40 if key == "github_app_private_key" else SENTINEL
-        (directory / key).write_text("" if key in empty else value)
+        mount_as_kubelet(directory, key, "" if key in empty else value)
     return directory
 
 
@@ -253,3 +265,13 @@ def test_estate_front_keeps_its_retry_block() -> None:
 
 def test_sh_is_available() -> None:
     assert shutil.which("sh"), "these tests run the Job's script under sh"
+
+
+def test_every_stat_dereferences_the_kubelet_symlink() -> None:
+    """Every `stat` in the script uses `-L`; a Secret volume key is a symlink, and bare `stat` sizes the link."""
+    body = script(the_job(documents(PREFLIGHT)))
+    code = "\n".join(line for line in body.splitlines() if not line.strip().startswith("#"))
+    calls = re.findall(r"\bstat\b[^\n]*", code)
+    assert calls, "the script sizes the keys with stat"
+    for call in calls:
+        assert re.match(r"stat\s+(-\w*L\w*|--dereference)\s", call), f"`{call}` sizes the symlink, not the value"
