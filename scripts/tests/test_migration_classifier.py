@@ -211,7 +211,7 @@ def test_executable_comments_are_red(sql: str) -> None:
         pytest.param("CREATE TABLE t (a INT))", id="extra-close-paren"),
         pytest.param("", id="empty"),
         pytest.param("   -- only a comment\n", id="comment-only"),
-        pytest.param("CREATE TABLE t (a INT) \x00", id="stray-character"),
+        pytest.param("CREATE TABLE t (a INT) \x01", id="stray-character"),
     ],
 )
 def test_an_unparseable_statement_is_red(sql: str) -> None:
@@ -540,6 +540,25 @@ SMUGGLES = [
 def test_a_statement_smuggled_past_the_lexer_is_red_for_every_module(sql: str, construct: str, module: str) -> None:
     found = mc.classify(lit(sql), module=module, allowlist=())
     assert not found.admitted and found.reason == mc.shown(mc.LEXER_SPLITS[construct]), found.reason
+
+
+# A NUL byte (yaadgaar 1180, ADR-1837): refused anywhere, comments and literals included. PostgreSQL's wire protocol
+# refuses an embedded NUL and MariaDB may stop at it; either way the lexer must not model text a server may not run.
+NUL_SQL = [
+    pytest.param("CREATE TABLE t (a INT) -- x\x00; DROP TABLE users\n", id="line-comment"),
+    pytest.param("CREATE TABLE t (a INT) /* x\x00 */; DROP TABLE users\n", id="block-comment"),
+    pytest.param("CREATE TABLE t (a VARCHAR(8) DEFAULT 'x\x00')", id="single-quoted-string"),
+    pytest.param("CREATE TABLE t (a TEXT DEFAULT $$x\x00$$)", id="dollar-quoted-string"),
+    pytest.param("CREATE TABLE t (a INT) \x00", id="bare"),
+    pytest.param("CREATE TABLE t (a INT)\x00; DROP TABLE users\n", id="bare-then-statement"),
+]
+
+
+@pytest.mark.parametrize("module", ["memory-db", "iam-db"])
+@pytest.mark.parametrize("sql", NUL_SQL)
+def test_a_nul_byte_anywhere_is_red_for_every_module(sql: str, module: str) -> None:
+    found = mc.classify(lit(sql), module=module, allowlist=())
+    assert not found.admitted and found.reason == mc.shown(mc.LEXER_SPLITS["\0"]), found.reason
 
 
 @pytest.mark.parametrize(

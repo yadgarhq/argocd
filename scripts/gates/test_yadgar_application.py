@@ -984,6 +984,9 @@ INGRESS_PEERS = {
     "iam-ingress": (50052, {"gateway", "seeder"}),
     "project-ingress": (50052, {"gateway", "seeder"}),
     "project-db-ingress": (50051, {"project"}),
+    # `task` admits the gateway; `task-db` its twin alone (ADR-0938).
+    "task-ingress": (50052, {"gateway"}),
+    "task-db-ingress": (50051, {"task"}),
     # tag P6: the gateway is tag's one caller on this cluster; `tag-db` admits its
     # twin alone (ADR-0938).
     "tag-ingress": (50052, {"gateway", "memory"}),
@@ -1041,7 +1044,7 @@ def ingress_peer_failures(documents: list) -> dict[str, object]:
     return failures
 
 
-def test_iam_and_project_admit_the_gateway_and_the_seeder_and_project_db_admits_project_only(rendered: list) -> None:
+def test_every_pinned_grpc_ingress_policy_admits_exactly_its_declared_peers(rendered: list) -> None:
     assert ingress_peer_failures(rendered) == {}
 
 
@@ -1053,6 +1056,16 @@ def test_the_seeder_admitted_to_project_db_names_it() -> None:
         if isinstance(d, dict) and d.get("kind")
     ]
     assert ingress_peer_failures(documents) == {"project-db-ingress: peers on 50051": ["project", "seeder"]}
+
+
+def test_the_task_pair_ingress_peers_are_pinned() -> None:
+    """`task` and `task-db` were the one pair `INGRESS_PEERS` did not name (yaadgaar 1123 item 4)."""
+    for override, name, port, peers in (
+        ("task.networkPolicy.clients={gateway,seeder}", "task-ingress", 50052, ["gateway", "seeder"]),
+        ("task-db.networkPolicy.clients={task,seeder}", "task-db-ingress", 50051, ["seeder", "task"]),
+    ):
+        documents = [d for d in parent_render(REPOSITORY, ("--set", override)) if isinstance(d, dict) and d.get("kind")]
+        assert ingress_peer_failures(documents) == {f"{name}: peers on {port}": peers}
 
 
 def test_a_seeder_pod_without_its_label_names_the_peer(rendered: list) -> None:
@@ -1075,7 +1088,11 @@ def test_a_seeder_pod_without_its_label_names_the_peer(rendered: list) -> None:
 # co-deploy pin (yaadgaar #840 step 4, #822 step 6) adds the six module
 # repositories it deploys, and the heat values step (yaadgaar #1048 step 4,
 # #1191) the two it deploys, `heat` and `heat-db`; the others created since
-# 2026-10-18 are not declared yet (their own values change).
+# 2026-10-18 are not declared yet (their own values change). `backup-tools`
+# (created 2026-12-02, live, not archived) is left out ON PURPOSE (yaadgaar 1123
+# item 3): it holds no tasks. On 2026-12-31 the repository was empty (no commit,
+# no branch, no issue), so it is no repository that "holds tasks" under Max's
+# ruling above. Declare it when it gets its first commit and its own tasks.
 DECLARED_REPOSITORIES = (
     "actions",
     "agent-prompt",

@@ -633,7 +633,12 @@ def parent_render(tree: Path, overrides: tuple[str, ...] = ()) -> list:
             *api_version_flags(),
             *overrides,
         )
-    return list(strict_load_all(rendered))
+    try:
+        return list(strict_load_all(rendered))
+    except RecursionError:  # PyYAML recurses per nesting level; runaway nesting in the helm output is a named failure
+        raise AssertionError(
+            "the parent render nests without end (RecursionError): runaway nesting in the helm output; refused"
+        ) from None
 
 
 def two_owners(tree: Path, overrides: tuple[str, ...] = ()) -> tuple[list[Failure], int]:
@@ -2524,6 +2529,40 @@ def test_parent_render_pulls_by_the_trees_recorded_digest(tmp_path: Path, monkey
     assert len(pulls) == 1
     assert pulls[0][1] == f"oci://{PARENT_SOURCE['repoURL']}/yadgar@{pin['chart_digest']}"
     assert pulls[0][2:4] == ("--version", pin["chart_tag"].removeprefix("v"))
+
+
+PARENT_RENDER_SHAPES = {
+    "self": "loop: &x [*x]\n",  # a node that contains itself
+    "depth": "v: " + "[" * 5000 + "]" * 5000 + "\n",  # nests past the interpreter's recursion limit inside PyYAML
+}
+
+
+@pytest.mark.parametrize("shape", sorted(PARENT_RENDER_SHAPES))
+def test_parent_render_names_a_runaway_nesting_in_the_helm_output(shape: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`helm template` output that nests without end is a NAMED failure, never a bare RecursionError (yaadgaar 1460).
+
+    Each shape runs under a SIGALRM deadline, so a load that never ends fails instead of hanging the run.
+    """
+    import signal
+
+    tree = a_copy_of_the_tree(tmp_path)
+    text = "---\nok: 1\n---\n" + PARENT_RENDER_SHAPES[shape]
+    monkeypatch.setattr(sys.modules[__name__], "helm", lambda *arguments: "" if arguments[0] == "pull" else text)
+
+    def expired(*_):
+        raise AssertionError("no answer after 10 s: the render load does not end")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(10)
+    try:
+        with pytest.raises((AssertionError, yaml.YAMLError)) as refused:
+            parent_render(tree)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+    assert "no answer after" not in str(refused.value)
+    if shape == "depth":
+        assert "RecursionError" in str(refused.value) and "parent render" in str(refused.value)
 
 
 def test_a_retagged_parent_reddens_the_render(tmp_path: Path) -> None:

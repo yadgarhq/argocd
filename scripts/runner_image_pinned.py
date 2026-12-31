@@ -160,6 +160,37 @@ import yaml
 
 INFRA = pathlib.Path("applications")
 
+# A YAML alias is not copied at compose, so `a1: [*a0, *a0]` doubled level after level is a few hundred bytes that
+# `scalars` visits 2**N times, and `a: &x [*x]` is a node that contains itself (yaadgaar 598, 1458). MEASURED
+# 2026-12-31 at argocd 243285b: the largest document under `applications/`, keys counted, is 1377 nodes. The budget
+# is 7x that and the depth cap 5x: the numbers of `settled_gate`, `pin_bump`, `pin_evidence` and estate's verdict job.
+# Both are refusals when exceeded, never a pass.
+MAX_NODES = 10_000
+MAX_DEPTH = 64
+
+
+class ShapeRefusal(ValueError):
+    """A manifest nests without end or expands without end. Names the file and the class, never a value."""
+
+
+class _Budget:
+    """Visits left for ONE walk. `visit` raises `ShapeRefusal` when the nodes or the depth run out."""
+
+    def __init__(self, field: str) -> None:
+        self.field, self.nodes = field, 0
+
+    def visit(self, depth: int) -> None:
+        self.nodes += 1
+        if self.nodes > MAX_NODES:
+            raise ShapeRefusal(f"{self.field} expands past {MAX_NODES} nodes: a YAML alias fan-out or an oversized value; refused")
+        if depth > MAX_DEPTH:
+            raise _endless(self.field, f"deeper than {MAX_DEPTH} levels, ")
+
+
+def _endless(field: str, detail: str = "") -> ShapeRefusal:
+    """The class only: the message never quotes a value."""
+    return ShapeRefusal(f"{field} nests without end (RecursionError): {detail}a self-referencing YAML alias or runaway nesting; refused")
+
 # The chart whose values carry the runner pod template. Matched on the chart
 # NAME rather than on a filename, so moving or renaming the manifest keeps it
 # covered and a second scale set is covered on the day it is added.
@@ -215,7 +246,7 @@ def one_line(text: object) -> str:
     return " ".join(str(text).split())
 
 
-def scalars(node, path=(), offset=0):
+def scalars(node, path=(), offset=0, budget=None, depth=1):
     """Every scalar in a composed document, as (path, value, 1-based line).
 
     `path` carries mapping keys and sequence indices, so a caller can ask where
@@ -230,7 +261,12 @@ def scalars(node, path=(), offset=0):
     outer 0-based `header + 1 + i`. Verified in deploy against its
     `infra/estate-front-runner.yaml`, whose runner image reported line 278.
     A `valuesObject` mapping needs no offset: it is walked as nodes.
+
+    The walk runs under a budget (`MAX_NODES`, `MAX_DEPTH`), the nodes of a `values` block scalar included: a
+    `ShapeRefusal`, never a hang or a RecursionError.
     """
+    budget = budget or _Budget("a manifest")
+    budget.visit(depth)
     if isinstance(node, yaml.MappingNode):
         for key, value in node.value:
             step = key.value if isinstance(key, yaml.ScalarNode) else None
@@ -243,17 +279,21 @@ def scalars(node, path=(), offset=0):
                     inner = yaml.compose(value.value)
                 except yaml.YAMLError:
                     inner = None
+                except RecursionError:
+                    raise _endless("a manifest's `values` block scalar") from None
                 if inner is not None:
                     yield from scalars(
                         inner,
                         path + (step,),
                         offset + value.start_mark.line + 1,
+                        budget,
+                        depth + 1,
                     )
                     continue
-            yield from scalars(value, path + (step,), offset)
+            yield from scalars(value, path + (step,), offset, budget, depth + 1)
     elif isinstance(node, yaml.SequenceNode):
         for index, value in enumerate(node.value):
-            yield from scalars(value, path + (index,), offset)
+            yield from scalars(value, path + (index,), offset, budget, depth + 1)
     elif isinstance(node, yaml.ScalarNode):
         yield path, node.value, offset + node.start_mark.line + 1
 
@@ -263,7 +303,11 @@ def manifests():
     for path in sorted(INFRA.rglob("*.yaml")):
         if not path.is_file():
             continue
-        for document in yaml.compose_all(path.read_text()):
+        try:
+            documents = list(yaml.compose_all(path.read_text()))
+        except RecursionError:
+            raise _endless(path.name) from None
+        for document in documents:
             if document is not None:
                 yield path, document
 
@@ -458,6 +502,9 @@ def main() -> int:
         references, problems = collect()
     except yaml.YAMLError as error:
         print(f"::error::a manifest under {INFRA} is not a YAML document: {error}")
+        return 1
+    except ShapeRefusal as refusal:
+        print(f"::error::a manifest under {INFRA}: {one_line(refusal)}")
         return 1
 
     problems += unpinned(references)
