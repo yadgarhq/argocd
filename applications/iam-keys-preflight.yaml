@@ -1,0 +1,62 @@
+# THE `iam-keys` PREFLIGHT, IN ITS OWN APPLICATION (yaadgar 287 stage 2, ADR-1893).
+#
+# NOT IN `tls`. The check refuses a missing or malformed `iam-keys` Secret in
+# `yadgar`. On a cold install that skips `make secrets`, that Secret is absent
+# until the `yadgar` Application's chart mints it (create-only, `iamKeys.create:
+# true`, ADR-1086). `tls` syncs at wave -5, before `yadgar`, so a preflight there
+# would fail on a healthy cold install and turn `tls` Degraded, a misleading signal.
+#
+# SYNC-WAVE 1: the wave only ORDERS root's apply. It places this Application after
+# `yadgar`, which carries no wave (so 0). Root does NOT wait for `yadgar` to be
+# Healthy: `install/values.yaml` has no Application health customization, and since
+# Argo CD 1.8 a child Application has no health assessment by default. On a cold
+# install the Job can therefore run before the chart's create-only mint has written
+# `iam-keys`. It then fails, and the bounded `retry` below recreates it until the
+# Secret exists. A failure here degrades only `iam-keys-preflight`, and no later
+# wave depends on it (no Application has a wave above 1). That is why the Job is
+# not in `tls`: `tls` is first in order (wave -5), and a Degraded `tls` is a
+# misleading signal.
+#
+# HAND-WRITTEN MANIFEST RATHER THAN A CHART: one Job and nothing to parameterise,
+# the same reason manifests/tls/ and manifests/estate-front/ are directories. The
+# directory name carries no `key`: gitleaks flags a MANIFEST_DIGESTS line whose
+# path does.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: iam-keys-preflight
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  project: default
+  source:
+    # NOT UNDER `applications/`: root's include glob lets `*` cross `/`, so a
+    # file there would be applied by root itself as well as by this
+    # Application — two owners.
+    repoURL: https://github.com/yadgarhq/argocd
+    targetRevision: main
+    path: manifests/iam-preflight
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: yadgar
+  syncPolicy:
+    # S0 OF THE HANDOVER (ADR-0828), THE SAME AS THE OPERATOR APPLICATIONS: no
+    # `automated.prune`, and the chart example's bounded `retry` below.
+    automated:
+      selfHeal: true
+    syncOptions: [CreateNamespace=true]
+    # RETRY IS WHAT MAKES THE PREFLIGHT RECOVERABLE (ledger 75), and it belongs
+    # here rather than on the Job: a Job is terminal, and Argo does not reattempt
+    # a sync that failed against the same commit and parameters. Creating the
+    # Secret is neither, so without `retry` the Application would stay Degraded
+    # until `kubectl delete job iam-keys-preflight -n yadgar`. See
+    # `applications/tls.yaml` and `manifests/tls/ca-preflight.yaml` for the full
+    # reasoning. Each retry recreates the Job (`Replace=true,Force=true` on it).
+    # Waits are 15, 30, 60, 120, 240 and 300 s: about 13 minutes. Never `-1`.
+    retry:
+      limit: 6
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m

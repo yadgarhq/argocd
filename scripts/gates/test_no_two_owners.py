@@ -274,7 +274,12 @@ TARGET_NAMESPACE = "yadgar"
 # destination, exactly as the module docstring says. None of the three is in P,
 # so C1 still reads 0 failures. Measured 2026-10-01 on this tree rebased onto
 # #52 (97786f0): 5 before, 8 after.
-EXPECTED_D_TUPLES = 8
+#
+# 9 AFTER yaadgaar 287 stage 2 ADDED `manifests/iam-preflight/preflight.yaml`, a
+# `Job/iam-keys-preflight` in `yadgar` that the `iam-keys-preflight` Application sources. The parent chart
+# renders no Job of that name, so it is one more tuple on the D side and no
+# second owner.
+EXPECTED_D_TUPLES = 9
 
 # THE `--api-versions` FLAGS, AND EACH NEEDS ITS OWN FLAG. The `-db` charts call
 # `fail` when `database.create` is true and `k8s.mariadb.com/v1alpha1` is absent,

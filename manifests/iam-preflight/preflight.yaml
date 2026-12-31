@@ -1,0 +1,169 @@
+# A loud, depth-1 failure for the `iam-keys` Secret in `yadgar` (stage 2 of
+# `plans/bootstrap-automation.md` in yadgarhq/docs, yaadgaar 287).
+#
+# WITHOUT THIS JOB A MISSING OR MALFORMED SECRET IS DEPTH 4. A missing
+# `iam-keys` leaves the `iam` pods in ContainerCreating with the reason only in
+# `kubectl describe`; a key of the wrong length makes `iam` refuse to start
+# (`WrongLength`, `iam/src/crypto.rs` `read_key`). Argo reports the Application
+# Healthy throughout. This Job fails the `iam-keys-preflight` Application itself, and names the
+# Secret.
+#
+# THE WRITER IS `make secrets` in this repository's Makefile (ADR-0480: the check
+# sits beside the thing that writes). The two keys below are the keys that
+# pipeline writes, held equal by `scripts/tests/test_iam_keys_preflight.py`.
+# The chart's create-only hook (`iamKeys.create: true`, ADR-1086,
+# `applications/yadgar.yaml`) also writes this Secret, but only where it is
+# ABSENT, and it mints 32 bytes by construction. It never replaces a loaded
+# Secret, so a bad load can only come from `make secrets`. This Job therefore
+# belongs here, not in the chart.
+#
+# A VOLUME, NOT AN API GET. It is the default, and the `yadgar` namespace allows
+# it. The NetworkPolicies there (measured 2026-12-31, kind-yadgar) all select
+# one app by label, none selects every pod, so this pod would not be refused. A
+# volume still needs no network, no Role and no ServiceAccount token, and it
+# matches `manifests/estate-front/runner-preflight.yaml`, where a policy does
+# refuse the API server.
+#
+# `optional: true` IS WHAT MAKES ABSENCE LOUD. A required Secret volume that
+# does not exist leaves the pod in ContainerCreating until the deadline, with
+# the reason only in `kubectl describe`. Optional, an absent Secret is an empty
+# directory, and the script names it. A check only refuses, never skips
+# (ADR-1898).
+#
+# METADATA ONLY, ENFORCED RATHER THAN PROMISED. `defaultMode: 0400` makes the
+# files root-owned and unreadable to user 100, and no `fsGroup` hands them to
+# the process's group. The script tests that each key exists, is non-empty and
+# is exactly 32 bytes (`test -e`, `test -s`, `stat -c %s`: all read the inode,
+# not the content) and prints key names and sizes only.
+#
+# EXACTLY 32 BYTES because `iam` reads each key raw and refuses any other
+# length. The usual cause of 33 is a trailing newline from a bad
+# `op document get`. The check proves LENGTH ONLY. It does not prove the keys
+# are the ones the stored rows were encrypted under; `iam` itself refuses a
+# wrong key by the key-identity marker (ADR-0753, ADR-0764).
+#
+# WHY ITS OWN APPLICATION, `iam-keys-preflight`, AND NOT `tls` (ADR-1893). On a cold
+# install that skips `make secrets`, `iam-keys` is legitimately absent until the `yadgar`
+# chart's create-only hook mints it (`iamKeys.create: true`, ADR-1086). `tls` is first in
+# order (wave -5), so a failing Job there would turn `tls` Degraded, a misleading signal.
+# `applications/iam-keys-preflight.yaml` has an app sync-wave of 1, which places it after
+# `yadgar` (no wave, so 0) in root's apply order and does nothing more: root does not wait
+# for `yadgar` to be Healthy. The Job can run before the mint, fail, and be recreated by the
+# Application's bounded `retry` (6 attempts, about 13 minutes) until the Secret exists. A
+# failure degrades only `iam-keys-preflight`, which no later wave depends on.
+#
+# `Replace=true,Force=true` here and the `retry` block on
+# `applications/iam-keys-preflight.yaml` for the reasons
+# `manifests/tls/ca-preflight.yaml` gives at length (ledger 75): a Job's
+# template is immutable, and a Failed Job is terminal and Argo does not re-run
+# it. Each retry recreates this Job, so it goes green on its own once the
+# Secret is loaded. The log is not durable for the same reason.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: iam-keys-preflight
+  namespace: yadgar
+  annotations:
+    argocd.argoproj.io/sync-options: Replace=true,Force=true
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: iam-keys-preflight }
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 100
+        seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - name: credential
+          secret:
+            secretName: iam-keys
+            optional: true
+            defaultMode: 0400
+      containers:
+        - name: preflight
+          # The same pinned image as `manifests/tls/ca-preflight.yaml`, for its
+          # shell only: already on the nodes, and this script needs no curl.
+          image: curlimages/curl:8.16.0
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+
+              dir="/run/iam-keys"
+              keys="encryption.key blind-index.key"
+              want=32
+
+              # An absent optional Secret is a directory with no key in it.
+              # Plain `ls`, not `ls -A`: the kubelet's atomic writer keeps its
+              # own `..data` entries there, which are not keys.
+              if [ -z "$(ls "$dir")" ]; then
+                printf '%s\n' \
+                  'Secret "iam-keys" is missing from namespace "yadgar".' \
+                  '' \
+                  'The iam pods cannot start without it: they load the encryption' \
+                  'key and the blind-index key from it. It is data-bearing and is' \
+                  'never in git. Load it from 1Password with the one writer, in' \
+                  'yadgarhq/argocd:' \
+                  '' \
+                  '  make secrets' \
+                  '' \
+                  'Do not let the chart mint a new one over a database that holds' \
+                  'rows: iam refuses a key that did not encrypt them' \
+                  '(MIGRATION_NOTES.md, "The identity encryption keys").' \
+                  '' \
+                  'Argo retries this failed sync on its own (the retry block in' \
+                  'applications/iam-keys-preflight.yaml): 6 attempts, about 13 minutes.' \
+                  'If that has run out, one command starts it again:' \
+                  '' \
+                  '  kubectl -n yadgar delete job iam-keys-preflight' >&2
+                exit 1
+              fi
+
+              bad=0
+              for key in $keys; do
+                if [ ! -e "$dir/$key" ]; then
+                  echo "iam-keys: missing key: $key" >&2
+                  bad=1
+                elif [ ! -s "$dir/$key" ]; then
+                  echo "iam-keys: empty key: $key" >&2
+                  bad=1
+                else
+                  # `stat` reads the inode, not the content, and prints a
+                  # number, never a byte of the value.
+                  size=$(stat -c %s "$dir/$key")
+                  if [ "$size" -ne "$want" ]; then
+                    echo "iam-keys: key $key is $size bytes, iam needs exactly $want bytes (a trailing newline makes 33)" >&2
+                    bad=1
+                  fi
+                fi
+              done
+              if [ "$bad" -ne 0 ]; then
+                printf '%s\n' \
+                  '' \
+                  'Secret "iam-keys" in "yadgar" is present but wrong. Reload it' \
+                  'with `make secrets` in yadgarhq/argocd, then restart the iam' \
+                  'pods. Check the two 1Password documents for a trailing newline.' >&2
+                exit 1
+              fi
+
+              echo "iam-keys: present in yadgar, keys $keys non-empty, each exactly $want bytes"
+              echo "Not checked: that these are the keys the stored rows were"
+              echo "encrypted under; iam refuses a wrong key itself (ADR-0764)."
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 32Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - name: credential
+              mountPath: /run/iam-keys
+              readOnly: true

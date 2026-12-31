@@ -81,6 +81,10 @@ def canonical_digest(value: object) -> str:
 # EXCEPT `ca-preflight.yaml` (see its own comment below: ledger 1223 diverged
 # it deliberately).
 MANIFEST_DIGESTS: dict[str, str] = {
+    # NOT FROM deploy: added by yaadgaar 287 (stage 2 of
+    # `plans/bootstrap-automation.md`). The `iam-keys` preflight;
+    # `test_iam_keys_preflight.py` holds what it does, this pins its bytes.
+    "manifests/iam-preflight/preflight.yaml": "3a4c5b7356982c086aba2d146728aca2eb7426be470b8213224abf563538f6cd",
     "manifests/estate-front/edge-service.yaml": "0cb712e37ea851ef7cb8c7c824f1dd00b6b83b76e5024206122316f43ae02ee1",
     "manifests/estate-front/networkpolicy.yaml": "cbf75b1456c741f2a927d9e50e4ae36068df41d6ff7431c2daadabe1c7158fe7",
     # NOT FROM deploy: added by yaadgaar 287 (stage 1 of
@@ -141,6 +145,14 @@ CHILDREN: dict[str, dict] = {
         },
         "values_digest": "97884c28756662a6d7c6f2528395dcec0e0e3632c02a5c3debb0268183d25155",
         "unchanged": {"project": "default", "destination": {"server": DESTINATION, "namespace": "estate-front"}},
+        "sync_policy": s0("CreateNamespace=true"),
+    },
+    "iam-keys-preflight": {
+        # NOT FROM deploy: added by yaadgaar 287 (stage 2). AFTER `yadgar` (no wave, so 0), whose chart mints a
+        # missing `iam-keys` Secret (ADR-1086); on a cold install the check must not run before that.
+        "annotations": {"argocd.argoproj.io/sync-wave": "1"},
+        "source": {"repoURL": THIS_REPOSITORY, "targetRevision": "main", "path": "manifests/iam-preflight"},
+        "unchanged": {"project": "default", "destination": {"server": DESTINATION, "namespace": "yadgar"}},
         "sync_policy": s0("CreateNamespace=true"),
     },
     "tls": {

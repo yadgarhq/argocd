@@ -44,10 +44,10 @@ from test_pin_platform import KEDA_NEW, KEDA_OLD, NEW, OLD, REPOSITORY, facts, p
 VERSION = "app.kubernetes.io/version"
 HELMS = {"v3.18.4": "/h3", "v4.3.0": "/h4"}
 # The estate on 2026-10-31: 13 Applications under `applications/` and root (ADR-1095's context);
-# 14 since `cloudnative-pg` (memory P10a).
+# 14 since `cloudnative-pg` (memory P10a); 15 since `iam-keys-preflight` (yaadgaar 287).
 ESTATE = sorted(
     {
-        "arc", "argocd", "cert-manager", "cloudnative-pg", "envoy-gateway", "estate-front", "estate-front-runner", "keda",
+        "arc", "argocd", "cert-manager", "cloudnative-pg", "envoy-gateway", "estate-front", "estate-front-runner", "iam-keys-preflight", "keda",
         "mariadb-operator", "post-merge-verifier", "post-merge-verifier-runner", "prometheus", "root", "tls", "yadgar",
     }
 )
