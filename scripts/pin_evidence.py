@@ -337,16 +337,29 @@ def pr_of(event: dict) -> Pr:
     return Pr(sha, str(head["ref"]), automatic, repository, str(base.get("sha") or ""))
 
 
+def git_env() -> dict[str, str]:
+    """The environment for `git -C <repo>`, with a relative `GIT_DIR` anchored at this process's cwd.
+
+    `git --git-dir=.git commit` runs hooks with `GIT_DIR=.git`, relative to the caller's cwd. Under `-C <repo>`
+    git would read it relative to `<repo>` instead (yaadgaar 591); the same rule as `git_config_guard.common_dir`.
+    """
+    env = dict(os.environ)
+    for name in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
+        if env.get(name) and not os.path.isabs(env[name]):
+            env[name] = os.path.abspath(env[name])
+    return env
+
+
 def merge_parent(repo: Path) -> str:
     """The merge commit's first parent: the base the PR is merged onto and rendered against."""
-    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD^1"], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD^1"], capture_output=True, text=True, check=True, env=git_env()).stdout.strip()
 
 
 def texts(repo: Path, head_sha: str) -> tuple[str, str]:
     """`(base yadgar.yaml, head yadgar.yaml)` of the merge commit checked out at `repo`."""
 
     def git(*arguments: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, text=True, check=True).stdout
+        return subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, text=True, check=True, env=git_env()).stdout
 
     parents = git("rev-list", "--parents", "-n", "1", "HEAD").split()
     if len(parents) != 3 or parents[2] != head_sha:
@@ -361,6 +374,7 @@ def changed_files(repo: Path) -> list[str]:
         capture_output=True,
         text=True,
         check=True,
+        env=git_env(),
     )
     return sorted(finished.stdout.split())
 
@@ -631,14 +645,14 @@ def seed_allowlist_problem(move: tuple[str, str] | None, changed: list[str]) -> 
 
 def base_file(repo: Path, path: str) -> bytes:
     """`path` at the merge commit's first parent, the base."""
-    return subprocess.run(["git", "-C", str(repo), "show", f"HEAD^1:{path}"], capture_output=True, check=True).stdout
+    return subprocess.run(["git", "-C", str(repo), "show", f"HEAD^1:{path}"], capture_output=True, check=True, env=git_env()).stdout
 
 
 def base_file_if_any(repo: Path, path: str) -> bytes | None:
     """`path` at the merge commit's first parent, the base; None when the base has no such file."""
 
     def git(*arguments: str) -> bytes:
-        return subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, check=True).stdout
+        return subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, check=True, env=git_env()).stdout
 
     if not git("ls-tree", "HEAD^1", "--", path).strip():
         return None
@@ -696,7 +710,7 @@ def base_ack_text(repo: Path) -> str | None:
     """`ACK_FILE` at the merge commit's first parent, the base; None when the base has no such file."""
 
     def git(*arguments: str) -> str:
-        return subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, text=True, check=True).stdout
+        return subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, text=True, check=True, env=git_env()).stdout
 
     if not git("ls-tree", "HEAD^1", "--", ACK_FILE).strip():
         return None
