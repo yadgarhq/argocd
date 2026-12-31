@@ -42,13 +42,15 @@
 # are the ones the stored rows were encrypted under; `iam` itself refuses a
 # wrong key by the key-identity marker (ADR-0753, ADR-0764).
 #
-# WHY ITS OWN APPLICATION, `iam-keys-preflight`, AND NOT `tls` (ADR-1893). The check
-# must run AFTER `yadgar`. On a cold install that skips `make secrets`, `iam-keys` is
-# legitimately absent until the `yadgar` chart's create-only hook mints it
-# (`iamKeys.create: true`, ADR-1086). In the early `tls` Application (wave -5) this Job
-# would fail before that, turn `tls` Degraded and could exhaust its retries.
-# `applications/iam-keys-preflight.yaml` has an app sync-wave of 1, after `yadgar`
-# (no wave, so 0), and Argo waits for `yadgar` to be Healthy first.
+# WHY ITS OWN APPLICATION, `iam-keys-preflight`, AND NOT `tls` (ADR-1893). On a cold
+# install that skips `make secrets`, `iam-keys` is legitimately absent until the `yadgar`
+# chart's create-only hook mints it (`iamKeys.create: true`, ADR-1086). `tls` is first in
+# order (wave -5), so a failing Job there would turn `tls` Degraded, a misleading signal.
+# `applications/iam-keys-preflight.yaml` has an app sync-wave of 1, which places it after
+# `yadgar` (no wave, so 0) in root's apply order and does nothing more: root does not wait
+# for `yadgar` to be Healthy. The Job can run before the mint, fail, and be recreated by the
+# Application's bounded `retry` (6 attempts, about 13 minutes) until the Secret exists. A
+# failure degrades only `iam-keys-preflight`, which no later wave depends on.
 #
 # `Replace=true,Force=true` here and the `retry` block on
 # `applications/iam-keys-preflight.yaml` for the reasons

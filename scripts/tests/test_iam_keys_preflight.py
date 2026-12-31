@@ -25,8 +25,9 @@ WHAT THESE TESTS HOLD, each refused by a named mutation:
      `bytes.len() != 32` is `WrongLength`). A trailing newline from a bad `op document get` makes 33.
   5. The keys it requires are the keys the one writer writes.
   6. Its own Application, `iam-keys-preflight`, sources that directory into `yadgar` at an app sync-wave AFTER
-     `yadgar` (the chart that mints a missing Secret, ADR-1086), so a cold install without `make secrets`
-     does not fail here before the Secret can exist. It keeps the shared `retry` block, without which a Failed
+     `yadgar` (the chart that mints a missing Secret, ADR-1086). The wave only orders root's apply; root does
+     not wait for `yadgar` to be Healthy, so on a cold install without `make secrets` the Job can fail until the
+     mint lands, and the bounded `retry` recreates it. It keeps the shared `retry` block, without which a Failed
      Job outlives its cause (ledger 75), and `tls` no longer carries the Job (ADR-1893).
 
 Run: python3 -m pytest scripts/tests/test_iam_keys_preflight.py -q

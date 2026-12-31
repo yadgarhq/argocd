@@ -4,11 +4,18 @@
 # `yadgar`. On a cold install that skips `make secrets`, that Secret is absent
 # until the `yadgar` Application's chart mints it (create-only, `iamKeys.create:
 # true`, ADR-1086). `tls` syncs at wave -5, before `yadgar`, so a preflight there
-# would fail on a healthy cold install and turn `tls` Degraded.
+# would fail on a healthy cold install and turn `tls` Degraded, a misleading signal.
 #
-# SYNC-WAVE 1: AFTER `yadgar`, which carries no wave (so 0). Root waits for an
-# earlier wave to be Healthy before it syncs a later one, so the Secret exists
-# (or the chart has refused to mint it) by the time the Job runs.
+# SYNC-WAVE 1: the wave only ORDERS root's apply. It places this Application after
+# `yadgar`, which carries no wave (so 0). Root does NOT wait for `yadgar` to be
+# Healthy: `install/values.yaml` has no Application health customization, and since
+# Argo CD 1.8 a child Application has no health assessment by default. On a cold
+# install the Job can therefore run before the chart's create-only mint has written
+# `iam-keys`. It then fails, and the bounded `retry` below recreates it until the
+# Secret exists. A failure here degrades only `iam-keys-preflight`, and no later
+# wave depends on it (no Application has a wave above 1). That is why the Job is
+# not in `tls`: `tls` is first in order (wave -5), and a Degraded `tls` is a
+# misleading signal.
 #
 # HAND-WRITTEN MANIFEST RATHER THAN A CHART: one Job and nothing to parameterise,
 # the same reason manifests/tls/ and manifests/estate-front/ are directories. The

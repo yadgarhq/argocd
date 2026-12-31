@@ -84,7 +84,7 @@ MANIFEST_DIGESTS: dict[str, str] = {
     # NOT FROM deploy: added by yaadgaar 287 (stage 2 of
     # `plans/bootstrap-automation.md`). The `iam-keys` preflight;
     # `test_iam_keys_preflight.py` holds what it does, this pins its bytes.
-    "manifests/iam-preflight/preflight.yaml": "725014a2fae8ebe6ef94cc1135620d50d1e36c7647559c5098ef74bc30e20eae",
+    "manifests/iam-preflight/preflight.yaml": "3a4c5b7356982c086aba2d146728aca2eb7426be470b8213224abf563538f6cd",
     "manifests/estate-front/edge-service.yaml": "0cb712e37ea851ef7cb8c7c824f1dd00b6b83b76e5024206122316f43ae02ee1",
     "manifests/estate-front/networkpolicy.yaml": "cbf75b1456c741f2a927d9e50e4ae36068df41d6ff7431c2daadabe1c7158fe7",
     # NOT FROM deploy: added by yaadgaar 287 (stage 1 of
