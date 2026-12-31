@@ -24,7 +24,7 @@ name: ci
 # no drift for a push-path validation to catch.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches: [main]
     tags: ["v*"]
@@ -48,7 +48,8 @@ jobs:
   # `needs:` FOLDS THIS REPOSITORY'S OWN NETWORK GATES INTO THAT ONE REQUIRED
   # CHECK, with no ruleset change. `signature` and `two-owners` (below) came
   # with the five Applications `infra` released (ADR-0828); `pin-evidence`
-  # (below) is the automatic pin's evidence (ledger 1632 C3). `passed` is a job
+  # (below) is the automatic pin's evidence (ledger 1632 C3); `seed-allowlist`
+  # (below) is the Max-only label on the seed allowlist (ADR-1906, ledger 1377). `passed` is a job
   # INSIDE the shared workflow, so its own `needs:` cannot name a job here;
   # this caller job can. If any gate fails, this job is skipped, the shared
   # workflow never runs, and `ci / passed` is never reported. The ruleset then
@@ -58,7 +59,7 @@ jobs:
   # after every gate finishes.
   ci:
     if: github.event_name == 'pull_request'
-    needs: [signature, two-owners, pin-evidence]
+    needs: [signature, two-owners, pin-evidence, seed-allowlist]
     uses: yadgarhq/actions/.github/workflows/ci-pr.yaml@main
     permissions:
       actions: read
@@ -364,3 +365,41 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/pin_evidence.py judge --event "$GITHUB_EVENT_PATH" --summary "$GITHUB_STEP_SUMMARY"
+
+  # THE SEED ALLOWLIST NEEDS MAX (ADR-1906, which amends ADR-1004 item 11;
+  # ledger 1377). `scripts/gates/migration_seed_allowlist.json` lists the seed
+  # INSERTs the automatic pin deploys with no human; with 0 required approvals
+  # and no CODEOWNERS, a bot-merged entry would auto-deploy one.
+  # `scripts/seed_allowlist_label.py` fails a pull request that changes (or
+  # renames) that file unless it carries the label `seed-allowlist-approved`
+  # AND the issue events show that Max's account applied it last. A label name
+  # alone proves nothing: anyone with triage can set it.
+  #
+  # A MERGE GATE THROUGH `ci`'s `needs:` (above). NO PATH FILTER AND NO SKIP:
+  # the job runs on every pull request and passes at once when the allowlist is
+  # untouched, so `ci` always has a result to wait for. The `labeled` and
+  # `unlabeled` types on the trigger above re-run it when the label changes.
+  # A READ THAT FAILS IS A FAILURE (fail closed), and so is a listing past its
+  # page cap. PYTHON STANDARD LIBRARY ONLY, so there is no install step.
+  #
+  # `pull_request`, NOT `pull_request_target`, and no secret: the script reads
+  # the pull request's files and events with the read-only `GITHUB_TOKEN`.
+  # `PR_NUMBER` goes through the environment, not into the command line.
+  seed-allowlist:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: a change to the seed allowlist carries the label only Max applied
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: python3 scripts/seed_allowlist_label.py
