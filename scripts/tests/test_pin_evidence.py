@@ -2309,3 +2309,37 @@ def test_a_quoted_or_unambiguous_scalar_passes(scalar: str) -> None:
 
 def test_todays_values_hold_no_scalar_two_yaml_readers_read_apart() -> None:
     assert pe.ambiguous_scalars(BASE) == []
+
+
+# ── yaadgaar 591: a relative GIT_DIR is anchored at the caller's cwd, not at `git -C <repo>` ──
+
+
+def relative_git_dir_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A two-commit repo under `tmp_path/work`; cwd is `tmp_path`; GIT_DIR names it relative to that cwd."""
+    for key in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    repo = tmp_path / "work"
+    repo.mkdir()
+    real_git(repo, "init", "-q", "-b", "main")
+    (repo / pe.ACK_FILE).parent.mkdir(parents=True)
+    (repo / pe.ACK_FILE).write_text("base\n")
+    real_git(repo, "add", "-A")
+    real_git(repo, "commit", "-q", "-m", "base")
+    (repo / pe.ACK_FILE).write_text("head\n")
+    real_git(repo, "commit", "-q", "-am", "head")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_DIR", "work/.git")
+    return repo
+
+
+def test_a_relative_git_dir_is_read_from_the_callers_cwd_not_from_the_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`git --git-dir=.git commit` runs hooks with GIT_DIR=.git; `git -C <repo>` would re-read it relative to <repo>."""
+    repo = relative_git_dir_repo(tmp_path, monkeypatch)
+    expected = real_git(repo, "rev-parse", "HEAD^1")
+    assert pe.merge_parent(repo) == expected
+    assert pe.base_file(repo, pe.ACK_FILE) == b"base\n"
+    assert pe.base_file_if_any(repo, pe.ACK_FILE) == b"base\n"
+    assert pe.base_ack_text(repo) == "base\n"
+    assert pe.changed_files(repo) == [pe.ACK_FILE]
