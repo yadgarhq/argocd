@@ -1785,10 +1785,19 @@ def test_the_repository_has_no_unknown_application() -> None:
     assert pe.unknown_applications(REPOSITORY) == []
 
 
+# Applications the allowlist names before their file lands (yaadgar #287 stage 2, ADR-1893): the allowlist is hook
+# surface and goes in its own PR first; the file and its shape gate follow. The follow-up PR empties this set.
+ANNOUNCED_NOT_ON_DISK = {"applications/iam-keys-preflight.yaml"}
+
+
+def test_known_applications_names_iam_keys_preflight() -> None:
+    assert "applications/iam-keys-preflight.yaml" in pe.KNOWN_APPLICATIONS
+
+
 def test_known_applications_is_the_tree() -> None:
     on_disk = sorted(p.relative_to(REPOSITORY).as_posix() for p in (REPOSITORY / "applications").rglob("*") if p.is_file())
-    assert sorted(pe.KNOWN_APPLICATIONS) == on_disk
-    assert len(pe.KNOWN_APPLICATIONS) == 14
+    assert sorted(pe.KNOWN_APPLICATIONS) == sorted({*on_disk, *ANNOUNCED_NOT_ON_DISK})
+    assert len(pe.KNOWN_APPLICATIONS) == 15
     assert set(pb.OPERATOR_APPLICATIONS) <= set(pe.KNOWN_APPLICATIONS)
 
 
@@ -1807,6 +1816,7 @@ def test_known_applications_is_the_union_of_the_other_gates_lists() -> None:
     union |= {p.as_posix() for p in (test_runner_image_pinned.VERIFIER_RUNNER, test_runner_image_pinned.ESTATE_RUNNER)}
     # argocd and post-merge-verifier are named in the estate-selectors gate's own list (root is projects/root.yaml).
     union |= {f"applications/{name}.yaml" for name in test_pin_estate_selectors.ESTATE if name != "root"}
+    union |= ANNOUNCED_NOT_ON_DISK
     assert sorted(union) == sorted(pe.KNOWN_APPLICATIONS)
 
 
