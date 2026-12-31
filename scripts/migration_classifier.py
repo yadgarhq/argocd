@@ -42,7 +42,7 @@ unsigned integer, the bounds pgvector's own (`src/hnsw.h`). Any other operator
 class, an operator class on another method and any other WITH key are red.
 
 TEXT POSTGRESQL SPLITS OTHERWISE is red in every class, for every module
-(`LEXER_SPLITS`, reviews of argocd#318). Five split points are refused: a `#`
+(`LEXER_SPLITS`, reviews of argocd#318). Six split points are refused: a NUL byte anywhere (a comment or a string included), a `#`
 comment, a `/*` nested in a comment (an overlapping `/*/*/` included), a `--`
 with no space after it, a carriage return inside a `--` comment and a `$`
 outside a literal. Each hides from one server text the other runs, so a second
@@ -251,6 +251,7 @@ LEXER_SPLITS = {
     "--": "-- with no space after it is not admitted (a comment to PostgreSQL, two minus signs to MariaDB)",
     "\r": "a carriage return inside a -- comment is not admitted (PostgreSQL ends the comment there, MariaDB at the line feed)",
     "$": "a $ outside a literal is not admitted (PostgreSQL reads $$ … $$ as a string, MariaDB as an identifier)",
+    "\0": "a NUL byte is not admitted anywhere (PostgreSQL refuses it, MariaDB may stop reading at it; a comment or a string could hide text)",
 }
 
 
@@ -258,6 +259,8 @@ def tokens(sql: str) -> list[Token]:
     """MariaDB's lexing of `sql`: comments dropped, literals unquoted. Raises `Red` on anything it cannot read, and on
     the text PostgreSQL is known to split differently (`LEXER_SPLITS`): a `#` comment, a nested `/*`, a `--` with no
     space after it, a carriage return inside a `--` comment, and a `$` outside a literal."""
+    if "\0" in sql:
+        raise Red(LEXER_SPLITS["\0"])
     found: list[Token] = []
     i = 0
     while i < len(sql):
