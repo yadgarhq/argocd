@@ -176,33 +176,94 @@ class KeyRefusal(ValueError):
     """`spec.source` holds something canonical JSON cannot carry faithfully. A red, naming the field."""
 
 
+class ShapeRefusal(KeyRefusal):
+    """The Application nests without end or expands without end. A red naming the field and the class, never the value."""
+
+
 # ── K ────────────────────────────────────────────────────────────────────────
 
+# A YAML alias is not copied at load, so `a1: [*a0, *a0]` doubled level after level is a few hundred bytes that a
+# tree walk visits 2**N times; `a: &x [*x]` is a node that contains itself (yaadgaar 598, 599; estate#148).
+# MEASURED 2026-12-31 on `applications/yadgar.yaml` at argocd a4c3c07: the largest parsed walk (spec.source) is 711
+# nodes, 10 levels deep (a leaf counts as a level); the whole document is 733 nodes. The budget is 14x that and the
+# depth cap 6x. The same two numbers as estate's verdict job: K must split on neither side. Both are refusals
+# when exceeded, never a pass.
+MAX_NODES = 10_000
+MAX_DEPTH = 64
 
-def _refuse_unencodable(node, where: str) -> None:
+
+class _Budget:
+    """Visits and depth left for ONE walk. `visit` raises `ShapeRefusal` when either runs out."""
+
+    def __init__(self, field: str) -> None:
+        self.field, self.nodes = field, 0
+
+    def visit(self, depth: int) -> None:
+        self.nodes += 1
+        if self.nodes > MAX_NODES:
+            raise ShapeRefusal(f"{self.field} expands past {MAX_NODES} nodes: a YAML alias fan-out or an oversized value; refused")
+        if depth > MAX_DEPTH:
+            raise ShapeRefusal(
+                f"{self.field} nests without end (RecursionError): deeper than {MAX_DEPTH} levels, "
+                "a self-referencing YAML alias or runaway nesting; refused"
+            )
+
+
+def _endless(field: str) -> ShapeRefusal:
+    """The class only: the message never quotes the value."""
+    return ShapeRefusal(f"{field} nests without end (RecursionError): a self-referencing YAML alias or runaway nesting; refused")
+
+
+def _load(data, field: str):
+    """`yaml.safe_load`, with PyYAML's own RecursionError on runaway nesting a named refusal. A YAMLError is left to the caller."""
+    try:
+        return yaml.safe_load(data)
+    except RecursionError:
+        raise _endless(field) from None
+
+
+def _bounded(node, field: str, budget: "_Budget | None" = None, depth: int = 1) -> None:
+    """Walk `node` under a budget and return; it carries no other judgement."""
+    budget = budget or _Budget(field)
+    budget.visit(depth)
+    if isinstance(node, dict):
+        for value in node.values():
+            _bounded(value, field, budget, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            _bounded(value, field, budget, depth + 1)
+
+
+def _refuse_unencodable(node, where: str, budget: "_Budget | None" = None, depth: int = 1) -> None:
     """Refuse what YAML 1.1 can produce and canonical JSON cannot carry, exactly as estate's verdict job does.
 
     PyYAML reads an `on:`/`yes:` key as a bool and `1:` as an int: mixed key
     types make `sort_keys` raise, and a lone bool key would encode silently as
     "true". An unquoted date is a `datetime.date`, which json cannot encode.
+    Every visit counts against `budget`, so an alias fan-out is a refusal too.
     """
+    budget = budget or _Budget("spec.source")
+    budget.visit(depth)
     if isinstance(node, dict):
         for key, value in node.items():
             if not isinstance(key, str):
                 raise KeyRefusal(
                     f"spec.source{where} has a key {key!r} that YAML read as {type(key).__name__}, not a string; quote it"
                 )
-            _refuse_unencodable(value, f"{where}.{key}")
+            _refuse_unencodable(value, f"{where}.{key}", budget, depth + 1)
     elif isinstance(node, list):
         for index, value in enumerate(node):
-            _refuse_unencodable(value, f"{where}[{index}]")
+            _refuse_unencodable(value, f"{where}[{index}]", budget, depth + 1)
     elif not (node is None or isinstance(node, (str, int, float, bool))):
         raise KeyRefusal(f"spec.source{where} is a {type(node).__name__} ({node!r}), which canonical JSON cannot carry; quote it")
 
 
 def canonical_source(spec_source) -> bytes:
     """The one encoding of `spec.source` both sides hash. Changing any argument splits K from estate's."""
-    _refuse_unencodable(spec_source, "")
+    try:
+        _refuse_unencodable(spec_source, "")
+    except RecursionError:  # a backstop: the depth cap sits far below the interpreter's limit
+        raise _endless("spec.source") from None
     return json.dumps(spec_source, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
@@ -211,7 +272,7 @@ def parse_application(application: bytes | None) -> dict | None:
     if application is None:
         return None
     try:
-        document = yaml.safe_load(application)
+        document = _load(application, APPLICATION)
     except yaml.YAMLError:
         return None
     if not isinstance(document, dict) or not isinstance(document.get("spec"), dict):
@@ -486,6 +547,24 @@ def default_render(application: bytes) -> list:
 # ── derive ───────────────────────────────────────────────────────────────────
 
 
+def _key_refused(sha: str, refusal: KeyRefusal, more: list[str], pin) -> dict:
+    """The red a refused render key is: no K, no anchor, no deadline, so no verdict can be written for it."""
+    return {
+        "outcome": "red",
+        "problems": [f"render key refused: {refusal}", *more],
+        "sha": sha,
+        "pin": pin,
+        "values": None,
+        "key": None,
+        "anchor": None,
+        "anchor_committed_at": None,
+        "deadline": None,
+        "epoch": {"key": None, "anchor": None},
+        "deployments": {},
+        "tag_pinned": [],
+    }
+
+
 def derive(
     repo: Path,
     sha: str,
@@ -498,7 +577,10 @@ def derive(
     application = read_at(repo, sha, APPLICATION, runner)
     if application is None:
         raise InfrastructureError(f"{APPLICATION} is absent at {sha}")
-    document = parse_application(application)
+    try:
+        document = parse_application(application)
+    except ShapeRefusal as refusal:
+        return _key_refused(sha, refusal, [], None)
     if document is None:
         raise InfrastructureError(f"{APPLICATION} at {sha} does not parse as an Application with a `spec`")
     table = read_at(repo, sha, TABLE, runner)
@@ -511,20 +593,7 @@ def derive(
     try:
         key = render_key(table, application)
     except KeyRefusal as refusal:
-        return {
-            "outcome": "red",
-            "problems": [f"render key refused: {refusal}", *allow_list_problems(spec)],
-            "sha": sha,
-            "pin": source.get("targetRevision"),
-            "values": None,
-            "key": None,
-            "anchor": None,
-            "anchor_committed_at": None,
-            "deadline": None,
-            "epoch": {"key": None, "anchor": None},
-            "deployments": {},
-            "tag_pinned": [],
-        }
+        return _key_refused(sha, refusal, allow_list_problems(spec), source.get("targetRevision"))
     anchor, committed, problems = find_anchor(repo, sha, key, runner)
     committed_at = utc(committed)
     result = {
@@ -745,13 +814,17 @@ def _pod_problems(name: str, rendered: dict, pod: dict) -> list[str]:
     return problems
 
 
+_COMPARED_VALUES = "status.sync.comparedTo.source.helm.valuesObject"
+
+
 def _parsed(value):
     """Values as parsed objects: a YAML string is parsed, anything else round-trips through JSON."""
     if isinstance(value, str):
         try:
-            value = yaml.safe_load(value)
+            value = _load(value, _COMPARED_VALUES)
         except yaml.YAMLError:
             return value
+    _bounded(value, _COMPARED_VALUES)  # `json.dumps` of an alias fan-out is exponential
     return json.loads(json.dumps(value))
 
 
@@ -788,8 +861,13 @@ def clause_b(
         problems.append(
             f"Clause B: {APPLICATION_NAME} status.sync.comparedTo.source.targetRevision is {compared.get('targetRevision')}, wanted {pin}"
         )
-    if _parsed((compared.get("helm") or {}).get("valuesObject")) != _parsed(derived["values"]):
-        problems.append(f"Clause B: {APPLICATION_NAME} status.sync.comparedTo.source.helm.valuesObject differs from V")
+    try:
+        values_differ = _parsed((compared.get("helm") or {}).get("valuesObject")) != _parsed(derived["values"])
+    except ShapeRefusal as refusal:
+        problems.append(f"Clause B: {APPLICATION_NAME} {refusal}")
+    else:
+        if values_differ:
+            problems.append(f"Clause B: {APPLICATION_NAME} status.sync.comparedTo.source.helm.valuesObject differs from V")
     if sync.get("status") != "Synced":
         resources = status.get("resources") or []
         skipped = [_resource_id(r) for r in resources if _expected_skipped_prune(r)]
@@ -1161,7 +1239,18 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(
+def main(argv: list[str] | None = None, **kwargs) -> int:
+    """`_main`, with the one input class no walk may let through as a traceback: a refusal, and exit 1."""
+    try:
+        return _main(argv, **kwargs)
+    except ShapeRefusal as refusal:
+        print(f"REFUSED: {refusal}", file=sys.stderr)
+    except RecursionError:
+        print("REFUSED: an input nests without end (RecursionError); refused", file=sys.stderr)
+    return 1
+
+
+def _main(
     argv: list[str] | None = None,
     *,
     render: Callable[[bytes], list] | None = None,

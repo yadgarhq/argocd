@@ -301,6 +301,47 @@ class Refused(Exception):
     """The job cannot judge as asked."""
 
 
+# A YAML alias is not copied at load, so `a1: [*a0, *a0]` doubled level after level is a few hundred bytes that a tree
+# walk visits 2**N times, and `a: &x [*x]` is a node that contains itself (yaadgaar 598; estate#148). MEASURED
+# 2026-12-31 on argocd a4c3c07, `applications/` and `projects/root.yaml`: the largest parsed document is 733 nodes,
+# 12 levels deep (`applications/yadgar.yaml`); the largest composed document, keys counted, is 1377 nodes. The budget
+# is 7x the composed count and the depth cap 5x. The same numbers as `settled_gate` and estate's verdict job. Both are
+# refusals when exceeded, never a pass.
+MAX_NODES = 10_000
+MAX_DEPTH = 64
+
+
+class _Budget:
+    """Visits left for ONE walk. `visit` raises `Refused` when the nodes or the depth run out."""
+
+    def __init__(self, field: str) -> None:
+        self.field, self.nodes = field, 0
+
+    def visit(self, depth: int) -> None:
+        self.nodes += 1
+        if self.nodes > MAX_NODES:
+            raise Refused(f"{self.field} expands past {MAX_NODES} nodes: a YAML alias fan-out or an oversized value; refused")
+        if depth > MAX_DEPTH:
+            raise _endless(self.field, f"deeper than {MAX_DEPTH} levels, ")
+
+
+def _endless(field: str, detail: str = "") -> Refused:
+    """The class only: the message never quotes a value."""
+    return Refused(f"{field} nests without end (RecursionError): {detail}a self-referencing YAML alias or runaway nesting; refused")
+
+
+def _bounded(node, field: str, budget: "_Budget | None" = None, depth: int = 1) -> None:
+    """Walk a parsed tree under a budget; it makes no other judgement."""
+    budget = budget or _Budget(field)
+    budget.visit(depth)
+    if isinstance(node, dict):
+        for value in node.values():
+            _bounded(value, field, budget, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            _bounded(value, field, budget, depth + 1)
+
+
 @dataclass
 class Pr:
     head_sha: str
@@ -492,7 +533,14 @@ def sources_platform(document) -> bool:
 
 
 def documents_of(path: Path) -> list:
-    return [d for d in yaml.safe_load_all(path.read_text()) if d is not None]
+    """The YAML documents of `path`. Raises `Refused` for runaway nesting or an alias fan-out, and names the file."""
+    try:
+        documents = [d for d in yaml.safe_load_all(path.read_text()) if d is not None]
+    except RecursionError:
+        raise _endless(path.name) from None
+    for document in documents:
+        _bounded(document, path.name)
+    return documents
 
 
 def unknown_applications(repo: Path) -> list[str]:
@@ -518,7 +566,7 @@ def unknown_applications(repo: Path) -> list[str]:
             continue
         try:
             documents = documents_of(path)
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, Refused) as error:
             problems.append(f"{relative}: could not be read: {error}")
             continue
         if any(isinstance(d, dict) and d.get("kind") == "ApplicationSet" for d in documents):
@@ -534,7 +582,7 @@ def unknown_applications(repo: Path) -> list[str]:
             continue
         try:
             documents = documents_of(path)
-        except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError, Refused) as error:
             problems.append(f"{relative}: could not be read for an Application document: {error}")
             continue
         if any(isinstance(d, dict) and d.get("kind") in APPLICATION_KINDS for d in documents):
@@ -768,8 +816,11 @@ def application_document(text: str, side: str) -> dict:
         document = pb.gate("test_no_two_owners").strict_load(text)
     except yaml.YAMLError as error:
         raise Refused(f"the {side} {pb.APPLICATION} could not be parsed strictly: {error}") from error
+    except RecursionError:
+        raise _endless(f"the {side} {pb.APPLICATION}") from None
     if not isinstance(document, dict):
         raise Refused(f"the {side} {pb.APPLICATION} is not a mapping")
+    _bounded(document, f"the {side} {pb.APPLICATION}")
     return document
 
 
@@ -797,6 +848,8 @@ def ambiguous_scalars(text: str) -> list[str]:
         node = yaml.compose(text, Loader=pb.gate("test_no_two_owners").StrictLoader)
     except yaml.YAMLError as error:
         raise Refused(f"{pb.APPLICATION} could not be composed: {error}") from error
+    except RecursionError:
+        raise _endless(pb.APPLICATION) from None
     for key in ("spec", "source", "helm", "valuesObject"):
         if not isinstance(node, yaml.MappingNode):
             return []
@@ -806,20 +859,23 @@ def ambiguous_scalars(text: str) -> list[str]:
     def plain(scalar) -> bool:
         return isinstance(scalar, yaml.ScalarNode) and scalar.style is None and bool(AMBIGUOUS_SCALAR.fullmatch(scalar.value))
 
-    def walk(current, path: str) -> None:
+    budget = _Budget(f"{pb.APPLICATION} valuesObject")
+
+    def walk(current, path: str, depth: int) -> None:
+        budget.visit(depth)
         if isinstance(current, yaml.MappingNode):
             for k, v in current.value:
                 name = f"{path}.{k.value}" if isinstance(k, yaml.ScalarNode) else f"{path}.<key>"
                 if plain(k):
                     found.append(f"{name} (key): {k.value}")
-                walk(v, name)
+                walk(v, name, depth + 1)
         elif isinstance(current, yaml.SequenceNode):
             for i, item in enumerate(current.value):
-                walk(item, f"{path}[{i}]")
+                walk(item, f"{path}[{i}]", depth + 1)
         elif plain(current):
             found.append(f"{path}: {current.value}")
 
-    walk(node, "valuesObject")
+    walk(node, "valuesObject", 1)
     return found
 
 
