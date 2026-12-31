@@ -19,7 +19,7 @@ WHAT THESE TESTS HOLD, each refused by a named mutation:
      ServiceAccount token. No Role is shipped.
   3. It reads METADATA ONLY. Files are mode 0400 and the process runs as user 100, so it cannot read
      a value. The script tests existence, non-emptiness and size (`test -e`, `test -s`,
-     `stat -c %s`), never content. It is run here against fixture directories holding a sentinel
+     `stat -L -c %s`), never content. It is run here against fixture directories holding a sentinel
      value that must never reach stdout or stderr.
   4. Each key must be EXACTLY 32 bytes, the length `iam` demands (`src/crypto.rs`, `read_key`:
      `bytes.len() != 32` is `WrongLength`). A trailing newline from a bad `op document get` makes 33.
@@ -120,11 +120,24 @@ def run(body: str, mount: str, directory: Path) -> subprocess.CompletedProcess:
     return subprocess.run(["sh", "-c", local], capture_output=True, text=True, timeout=30, check=False)
 
 
+def mount_as_kubelet(directory: Path, key: str, value: str) -> None:
+    """Lay a key out the way the kubelet does: `<key>` is a SYMLINK to `..data/<key>`.
+
+    A plain file here hid the bug where `stat -L -c %s` (no `-L`) reported the symlink's own length
+    (`..data/<key>` = 11 to 29 bytes) instead of the value's.
+    """
+    data = directory / "..data"
+    data.mkdir(exist_ok=True)
+    (data / key).write_text(value)
+    (directory / key).symlink_to(f"..data/{key}")
+
+
 def fill(directory: Path, keys: list[str], empty: tuple[str, ...] = ()) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     for key in keys:
         # A value of the right length, recognisable if it leaked.
-        (directory / key).write_text("" if key in empty else SENTINEL)
+        value = "" if key in empty else SENTINEL
+        mount_as_kubelet(directory, key, value)
     return directory
 
 
@@ -299,3 +312,13 @@ def test_tls_no_longer_carries_the_job() -> None:
 
 def test_sh_is_available() -> None:
     assert shutil.which("sh"), "these tests run the Job's script under sh"
+
+
+def test_every_stat_dereferences_the_kubelet_symlink() -> None:
+    """Every `stat` in the script uses `-L`; a Secret volume key is a symlink, and bare `stat` sizes the link."""
+    body = script(the_job(documents(PREFLIGHT)))
+    code = "\n".join(line for line in body.splitlines() if not line.strip().startswith("#"))
+    calls = re.findall(r"\bstat\b[^\n]*", code)
+    assert calls, "the script sizes the keys with stat"
+    for call in calls:
+        assert re.match(r"stat\s+(-\w*L\w*|--dereference)\s", call), f"`{call}` sizes the symlink, not the value"

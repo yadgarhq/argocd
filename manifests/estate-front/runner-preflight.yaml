@@ -31,11 +31,12 @@
 # METADATA ONLY, ENFORCED RATHER THAN PROMISED. `defaultMode: 0400` makes the
 # files root-owned and unreadable to user 100, and no `fsGroup` hands them to
 # the process's group. The script tests that each key exists and is non-empty
-# (`test -e`, `test -s`: both read the inode, not the content) and prints key
+# (`test -e`, `test -s`: both follow the kubelet's key symlink and read
+# metadata, not the content) and prints key
 # names only. It never prints a value, and it could not read one if it tried.
 #
 # SO IT CATCHES ABSENCE, EMPTINESS AND A TRUNCATED PRIVATE KEY (under 1000
-# bytes, by `stat -c %s`, a size and never a byte), and the success line says
+# bytes, by `stat -L -c %s`, a size and never a byte), and the success line says
 # so. It does not prove the private key is a valid PEM, that it belongs to
 # app 4814165, or that installation 158692002 still has it. A full-length but
 # garbled key passes this Job. Proving the key needs the value
@@ -132,10 +133,12 @@ spec:
                 fi
               done
               # A GitHub App private key is a PEM of about 1700 bytes. A short
-              # one is a garbled or truncated load. `stat` reads the inode, not
-              # the content, and prints a number, never a byte of the value.
+              # one is a garbled or truncated load. `stat -L` follows the kubelet's
+              # symlink (`<key> -> ..data/<key>`), reads metadata, not the
+              # content, and prints a number, never a byte of the value.
+              # Without `-L` it sizes the link itself (29 bytes).
               if [ -s "$dir/github_app_private_key" ]; then
-                size=$(stat -c %s "$dir/github_app_private_key")
+                size=$(stat -L -c %s "$dir/github_app_private_key")
                 if [ "$size" -lt 1000 ]; then
                   echo "estate-runner-github: key github_app_private_key is $size bytes, too short for a GitHub App PEM (over 1000)" >&2
                   bad=1
