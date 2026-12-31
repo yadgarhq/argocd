@@ -258,6 +258,67 @@ class Refused(Exception):
     """The request cannot be carried out as asked."""
 
 
+class ShapeRefusal(Refused):
+    """A YAML value nests without end or expands without end. A refusal naming the field and the class, never the value."""
+
+
+# A YAML alias is not copied at load, so `a1: [*a0, *a0]` doubled level after level is a few hundred bytes that a tree
+# walk visits 2**N times, and `a: &x [*x]` is a node that contains itself (yaadgaar 598, 1458). MEASURED 2026-12-31 at
+# argocd 243285b with helm v4.3.3: the largest object the parent chart renders is 514 nodes, 10 levels deep (a leaf counts as a
+# level); the largest document `render_selector_keys` reads (a CRD is skipped) is under 3 500 nodes; the walks below
+# never enter a CRD's schema. The same two numbers as `settled_gate`, `pin_evidence` and estate's verdict job. Both are
+# refusals when exceeded, never a pass.
+MAX_NODES = 10_000
+MAX_DEPTH = 64
+
+
+class _Budget:
+    """Visits left for ONE walk. `visit` raises `ShapeRefusal` when the nodes or the depth run out."""
+
+    def __init__(self, field: str) -> None:
+        self.field, self.nodes = field, 0
+
+    def visit(self, depth: int) -> None:
+        self.nodes += 1
+        if self.nodes > MAX_NODES:
+            raise ShapeRefusal(f"{self.field} expands past {MAX_NODES} nodes: a YAML alias fan-out or an oversized value; refused")
+        if depth > MAX_DEPTH:
+            raise _endless(self.field, f"deeper than {MAX_DEPTH} levels, ")
+
+
+def _endless(field: str, detail: str = "") -> ShapeRefusal:
+    """The class only: the message never quotes a value."""
+    return ShapeRefusal(f"{field} nests without end (RecursionError): {detail}a self-referencing YAML alias or runaway nesting; refused")
+
+
+def _load(text, field: str):
+    """`yaml.safe_load`, with PyYAML's own RecursionError on runaway nesting a named refusal. A YAMLError is left to the caller."""
+    try:
+        return yaml.safe_load(text)
+    except RecursionError:
+        raise _endless(field) from None
+
+
+def _bounded(node, field: str, budget: "_Budget | None" = None, depth: int = 1) -> None:
+    """Walk `node` under a budget and return; it carries no other judgement. Guards a later `==` over `node`."""
+    budget = budget or _Budget(field)
+    budget.visit(depth)
+    if isinstance(node, dict):
+        for value in node.values():
+            _bounded(value, field, budget, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            _bounded(value, field, budget, depth + 1)
+
+
+def _load_all(text, field: str) -> list:
+    """`list(yaml.safe_load_all(text))`, with the same refusal."""
+    try:
+        return list(yaml.safe_load_all(text))
+    except RecursionError:
+        raise _endless(field) from None
+
+
 # ── versions ────────────────────────────────────────────────────────────────
 
 RELEASE = re.compile(r"^v?([0-9]+)\.([0-9]+)\.([0-9]+)$")
@@ -304,7 +365,7 @@ PLATFORM_VERSION_LINE = re.compile(r'^([ \t]*"platform_version":[ \t]*")([^"]*)(
 
 
 def parsed_revision(text: str) -> str:
-    return str(yaml.safe_load(text)["spec"]["source"]["targetRevision"])
+    return str(_load(text, "the Application")["spec"]["source"]["targetRevision"])
 
 
 def current_pin(text: str, path: str = APPLICATION) -> str:
@@ -430,16 +491,25 @@ def objects_of(documents: list) -> dict[str, dict]:
     return {key(d): d for d in documents if isinstance(d, dict) and d.get("kind")}
 
 
-def field_paths(old, new, path: str = "") -> list[str]:
-    """Every path where `old` and `new` differ; lists of equal length are compared by index."""
+def field_paths(old, new, path: str = "", _budget: "_Budget | None" = None, _depth: int = 1) -> list[str]:
+    """Every path where `old` and `new` differ; lists of equal length are compared by index.
+
+    The walk runs under a budget (`MAX_NODES`, `MAX_DEPTH`): a refusal, never a hang or a RecursionError.
+    """
+    budget = _budget or _Budget("a rendered object")
+    budget.visit(_depth)
     if isinstance(old, dict) and isinstance(new, dict):
         return [
             found
             for key in sorted(set(old) | set(new))
-            for found in field_paths(old.get(key), new.get(key), f"{path}.{key}".lstrip("."))
+            for found in field_paths(old.get(key), new.get(key), f"{path}.{key}".lstrip("."), budget, _depth + 1)
         ]
     if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
-        return [found for i, (a, b) in enumerate(zip(old, new, strict=True)) for found in field_paths(a, b, f"{path}[{i}]")]
+        return [
+            found
+            for i, (a, b) in enumerate(zip(old, new, strict=True))
+            for found in field_paths(a, b, f"{path}[{i}]", budget, _depth + 1)
+        ]
     return [] if old == new else [path or "<root>"]
 
 
@@ -580,7 +650,7 @@ def operator_inputs(text: str) -> tuple[str, str, list]:
     `valueFiles`, `parameters`, `releaseName` or a `sources` list would be an input this render does not
     reproduce, so they are refused rather than ignored.
     """
-    document = yaml.safe_load(text)
+    document = _load(text, "an operator Application")
     spec = document.get("spec") or {}
     name = (document.get("metadata") or {}).get("name")
     source = spec.get("source")
@@ -657,7 +727,7 @@ def render_operator(text: str, version: str, binary: str) -> list:
             files.append(str(path))
         with helm_on_path(binary):
             rendered = helm_template(operator_template_arguments(name, version, namespace, files))
-    return [d for d in yaml.safe_load_all(rendered) if isinstance(d, dict)]
+    return [d for d in _load_all(rendered, f"the render of operator Application {name}") if isinstance(d, dict)]
 
 
 def default_tags(values) -> set[str]:
@@ -704,12 +774,25 @@ def platform_facts(version: str, binary: str) -> dict:
     return {"lock": {str(d["name"]): str(d["version"]) for d in lock.get("dependencies") or []}, "charts": charts}
 
 
-def tuple_paths(old, new, path: tuple = ()) -> list[tuple]:
-    """Every path where `old` and `new` differ, as a tuple of keys and indexes (a label key may hold dots)."""
+def tuple_paths(old, new, path: tuple = (), _budget: "_Budget | None" = None, _depth: int = 1) -> list[tuple]:
+    """Every path where `old` and `new` differ, as a tuple of keys and indexes (a label key may hold dots).
+
+    The walk runs under a budget (`MAX_NODES`, `MAX_DEPTH`): a refusal, never a hang or a RecursionError.
+    """
+    budget = _budget or _Budget("a rendered object")
+    budget.visit(_depth)
     if isinstance(old, dict) and isinstance(new, dict):
-        return [found for key in sorted(set(old) | set(new)) for found in tuple_paths(old.get(key), new.get(key), (*path, key))]
+        return [
+            found
+            for key in sorted(set(old) | set(new))
+            for found in tuple_paths(old.get(key), new.get(key), (*path, key), budget, _depth + 1)
+        ]
     if isinstance(old, list) and isinstance(new, list) and len(old) == len(new):
-        return [found for i, (a, b) in enumerate(zip(old, new, strict=True)) for found in tuple_paths(a, b, (*path, i))]
+        return [
+            found
+            for i, (a, b) in enumerate(zip(old, new, strict=True))
+            for found in tuple_paths(a, b, (*path, i), budget, _depth + 1)
+        ]
     return [] if old == new else [path]
 
 
@@ -739,7 +822,8 @@ def render_selector_keys(documents) -> set[str]:
     """
     found: set[str] = set()
 
-    def walk(node, name=None) -> None:
+    def walk(node, name, budget: _Budget, depth: int) -> None:
+        budget.visit(depth)
         if isinstance(node, dict):
             if isinstance(node.get("matchLabels"), dict):
                 found.update(str(k) for k in node["matchLabels"])
@@ -752,14 +836,14 @@ def render_selector_keys(documents) -> set[str]:
             if plain and str(name).lower().endswith("selector") and all(not isinstance(v, (dict, list)) for v in node.values()):
                 found.update(str(k) for k in node)
             for key, value in node.items():
-                walk(value, key)
+                walk(value, key, budget, depth + 1)
         elif isinstance(node, list):
             for value in node:
-                walk(value, name)
+                walk(value, name, budget, depth + 1)
 
     for document in documents:
         if isinstance(document, dict) and document.get("kind") != CRD_KIND:
-            walk(document)
+            walk(document, None, _Budget("a rendered or declared document"), 1)  # one budget per document
     return found
 
 
@@ -1099,7 +1183,7 @@ def directory_documents(repo: Path, source: dict) -> list:
                 raise Refused(f"`{source['path']}/{relative}`: Argo CD would evaluate this jsonnet")
             if name.endswith(MANIFEST_SUFFIXES):
                 files.append(Path(folder) / name)
-    return [d for path in files for d in yaml.safe_load_all(path.read_text()) if isinstance(d, dict)]
+    return [d for path in files for d in _load_all(path.read_text(), f"{source['path']}/{path.name}") if isinstance(d, dict)]
 
 
 def chart_source_arguments(name: str, namespace: str, source: dict, value_files: list[str]) -> list[str]:
@@ -1121,7 +1205,7 @@ def render_chart_source(name: str, namespace: str, source: dict, value_files: li
     """One chart source rendered on `binary`."""
     with helm_on_path(binary):
         rendered = helm_template(chart_source_arguments(name, namespace, source, value_files))
-    return [d for d in yaml.safe_load_all(rendered) if isinstance(d, dict)]
+    return [d for d in _load_all(rendered, f"the render of chart source {name}") if isinstance(d, dict)]
 
 
 def chart_documents(repo: Path, name: str, namespace: str, source: dict, refs: dict, binary: str) -> list:
@@ -1205,20 +1289,26 @@ def estate_selectors(repo: Path, helms: dict[str, str], *, in_hand: tuple = ()) 
         unread("root", f"`{ROOT_APPLICATION}` is absent")
         return keys, documents, reasons
     try:
-        listed = application_documents(repo, yaml.safe_load((repo / ROOT_APPLICATION).read_text()) or {}, "")
+        listed = application_documents(repo, _load((repo / ROOT_APPLICATION).read_text(), ROOT_APPLICATION) or {}, "")
     except Refused as refused:
         unread("root", refused)
         return keys, documents, reasons
     if lists := list_documents(listed):
         unread("root", f"it lists {', '.join(lists)}; Argo CD expands a List, and an Application inside one is not followed")
         return keys, documents, reasons
-    keys["root"] = render_selector_keys(listed)
+    try:
+        keys["root"] = render_selector_keys(listed)
+    except Refused as refused:
+        unread("root", refused)
+        return keys, documents, reasons
     documents += listed
     for document in listed:
         if document.get("kind") == "ApplicationSet":
             unread("root", f"ApplicationSet {(document.get('metadata') or {}).get('name')} generates Applications this reader cannot see")
     # Skipped only when equal to the parsed in-hand file: another file reusing its name is read like any other.
-    hand = [yaml.safe_load((repo / path).read_text()) for path in in_hand if (repo / path).is_file()]
+    hand = [_load((repo / path).read_text(), path) for path in in_hand if (repo / path).is_file()]
+    for path, parsed in zip((p for p in in_hand if (repo / p).is_file()), hand, strict=True):
+        _bounded(parsed, path)  # `application in hand` below compares them: a self-referencing alias would not end
     for application in (d for d in listed if d.get("kind") == "Application"):
         name = str((application.get("metadata") or {}).get("name") or "<unnamed>")
         if application in hand:
@@ -1234,10 +1324,11 @@ def estate_selectors(repo: Path, helms: dict[str, str], *, in_hand: tuple = ()) 
                 if lists := list_documents(rendered):
                     raise Refused(f"it renders {', '.join(lists)}; Argo CD expands a List, and its items are not read")
                 found += rendered
+            selected = render_selector_keys(found)
         except Refused as refused:
             unread(name, refused)
             continue
-        keys[name] = render_selector_keys(found)
+        keys[name] = selected
         documents += found
     return keys, documents, reasons
 
