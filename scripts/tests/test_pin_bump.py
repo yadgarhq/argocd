@@ -1328,8 +1328,9 @@ def test_an_insert_seed_is_needs_human_while_the_allowlist_is_empty() -> None:
     """Rewritten for car 3: no allowlist given is the empty one, so class D (a literal INSERT) is red by default, and
     the allowlist file ships empty (`[]`), so a seed stays NEEDS-HUMAN until a reviewed entry lands on main."""
     assert pb.NO_SEEDS == pb.SeedAllowlist(entries=(), problem=None)
-    assert pb.parse_seed_allowlist((REPOSITORY / pb.SEED_ALLOWLIST_FILE).read_bytes()) == pb.NO_SEEDS
-    assert (REPOSITORY / pb.SEED_ALLOWLIST_FILE).read_text() == "[]\n"
+    shipped = pb.parse_seed_allowlist((REPOSITORY / pb.SEED_ALLOWLIST_FILE).read_bytes())
+    assert shipped.problem is None
+    assert [(e.module, e.table, e.columns) for e in shipped.entries] == [("agent-prompt-db", "agent_prompt_sync_lock", ("id",))]
     reasons = pb.migration_audit("iam-db", tree("e4-old"), with_audit_sql('"INSERT INTO user (id) VALUES (1)".into()'))
     assert reasons == ["iam-db: migration 7 (create_audit) not admitted: seed INSERT into user (id) is not on the seed allowlist for iam-db"], reasons
 

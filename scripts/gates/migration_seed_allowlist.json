@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "module": "agent-prompt-db",
+    "table": "agent_prompt_sync_lock",
+    "columns": ["id"],
+    "reason": "The one sentinel row of agent_prompt_sync_lock (CHECK id = 1), written by agent-prompt-db migration 7 as INSERT IGNORE INTO agent_prompt_sync_lock (id) VALUES (1); idempotent and a constant literal.",
+    "adr": "ADR-1906"
+  }
+]
