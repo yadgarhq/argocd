@@ -851,7 +851,9 @@ spec:
         # `block-db`. The heat values step (yaadgaar #1048 step 4, #1191) adds the
         # two it deploys: `heat`, `heat-db`. Repositories created since 2026-10-18
         # and deployed earlier (memory, wiki, queue and others) are not declared
-        # yet; that is its own values change. Max's ruling of 2026-11-15
+        # yet; that is its own values change. `backup-tools` (created 2026-12-02)
+        # is left out on purpose: the repository was empty on 2026-12-31 and holds
+        # no tasks (yaadgaar #1123 item 3). Max's ruling of 2026-11-15
         # (yaadgaar #699) added the roots `quinyx`, `m-agahi`, `maxagahi` and
         # `jamshidhq`, and the projects under them, so the yadgar ledger's tasks
         # can migrate into yaadgaar; the gate holds them as `LEDGER_MIGRATION_*`.
