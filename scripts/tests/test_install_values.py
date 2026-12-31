@@ -177,6 +177,8 @@ ATTEMPT_ALLOWANCE = {
     ),
     # The CA preflight Job's `activeDeadlineSeconds: 300` (`manifests/tls/ca-preflight.yaml`).
     "tls": (300, "bounded: preflight activeDeadlineSeconds"),
+    # The `iam-keys` preflight Job's `activeDeadlineSeconds: 300` (`manifests/iam-preflight/preflight.yaml`).
+    "iam-keys-preflight": (300, "bounded: preflight activeDeadlineSeconds"),
     "envoy-gateway": (38 * MEASURED_MARGIN, "measured, not bounded: certgen, sync 38 s"),
     # startupapicheck runs `check api --wait=1m` with `backoffLimit: 4` and no
     # deadline (platform 0.1.21 render): 5 attempts of 60 s plus the pod backoff
@@ -360,6 +362,7 @@ def test_every_automated_application_is_read() -> None:
             "envoy-gateway",
             "estate-front",
             "estate-front-runner",
+            "iam-keys-preflight",
             "keda",
             "mariadb-operator",
             "post-merge-verifier",

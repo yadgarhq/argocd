@@ -5,7 +5,7 @@
 # `iam-keys` leaves the `iam` pods in ContainerCreating with the reason only in
 # `kubectl describe`; a key of the wrong length makes `iam` refuse to start
 # (`WrongLength`, `iam/src/crypto.rs` `read_key`). Argo reports the Application
-# Healthy throughout. This Job fails the `tls` Application itself, and names the
+# Healthy throughout. This Job fails the `iam-keys-preflight` Application itself, and names the
 # Secret.
 #
 # THE WRITER IS `make secrets` in this repository's Makefile (ADR-0480: the check
@@ -42,19 +42,16 @@
 # are the ones the stored rows were encrypted under; `iam` itself refuses a
 # wrong key by the key-identity marker (ADR-0753, ADR-0764).
 #
-# WHY IN THE `tls` APPLICATION. It is the one Application here that deploys into
-# `yadgar` and takes a hand-written manifests directory. A new Application would
-# also need an edit to `scripts/pin_evidence.py` (`KNOWN_APPLICATIONS`), which a
-# CI workflow runs, so that is a separate, hook-surface change.
+# WHY ITS OWN APPLICATION, `iam-keys-preflight`, AND NOT `tls` (ADR-1893). The check
+# must run AFTER `yadgar`. On a cold install that skips `make secrets`, `iam-keys` is
+# legitimately absent until the `yadgar` chart's create-only hook mints it
+# (`iamKeys.create: true`, ADR-1086). In the early `tls` Application (wave -5) this Job
+# would fail before that, turn `tls` Degraded and could exhaust its retries.
+# `applications/iam-keys-preflight.yaml` has an app sync-wave of 1, after `yadgar`
+# (no wave, so 0), and Argo waits for `yadgar` to be Healthy first.
 #
-# WAVE 1, THE LAST WAVE, AND THAT IS LOAD-BEARING. `ca-preflight.yaml` (wave -1)
-# gates the ClusterIssuer and Certificate behind it. This Job has nothing to do
-# with TLS, so it must not hold them back: at wave 1 it runs after every other
-# object in the directory is applied and Healthy, a failure turns `tls` Degraded
-# and blocks nothing, and the message names `iam-keys`.
-#
-# `Replace=true,Force=true` and the `retry` block on
-# `applications/tls.yaml` for the reasons
+# `Replace=true,Force=true` here and the `retry` block on
+# `applications/iam-keys-preflight.yaml` for the reasons
 # `manifests/tls/ca-preflight.yaml` gives at length (ledger 75): a Job's
 # template is immutable, and a Failed Job is terminal and Argo does not re-run
 # it. Each retry recreates this Job, so it goes green on its own once the
@@ -65,7 +62,6 @@ metadata:
   name: iam-keys-preflight
   namespace: yadgar
   annotations:
-    argocd.argoproj.io/sync-wave: "1"
     argocd.argoproj.io/sync-options: Replace=true,Force=true
 spec:
   backoffLimit: 4
@@ -121,7 +117,7 @@ spec:
                   '(MIGRATION_NOTES.md, "The identity encryption keys").' \
                   '' \
                   'Argo retries this failed sync on its own (the retry block in' \
-                  'applications/tls.yaml): 6 attempts, about 13 minutes.' \
+                  'applications/iam-keys-preflight.yaml): 6 attempts, about 13 minutes.' \
                   'If that has run out, one command starts it again:' \
                   '' \
                   '  kubectl -n yadgar delete job iam-keys-preflight' >&2

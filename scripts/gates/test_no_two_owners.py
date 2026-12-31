@@ -275,8 +275,8 @@ TARGET_NAMESPACE = "yadgar"
 # so C1 still reads 0 failures. Measured 2026-10-01 on this tree rebased onto
 # #52 (97786f0): 5 before, 8 after.
 #
-# 9 AFTER yaadgaar 287 stage 2 ADDED `manifests/tls/iam-preflight.yaml`, a
-# `Job/iam-keys-preflight` in `yadgar` that `tls` sources. The parent chart
+# 9 AFTER yaadgaar 287 stage 2 ADDED `manifests/iam-preflight/preflight.yaml`, a
+# `Job/iam-keys-preflight` in `yadgar` that the `iam-keys-preflight` Application sources. The parent chart
 # renders no Job of that name, so it is one more tuple on the D side and no
 # second owner.
 EXPECTED_D_TUPLES = 9

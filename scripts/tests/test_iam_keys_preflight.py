@@ -3,7 +3,7 @@
 Without it a missing or malformed `iam-keys` Secret is depth 4: the `iam` pods sit in
 ContainerCreating (missing) or refuse to start (wrong length) with the reason only in
 `kubectl describe` or a pod log, while Argo reports the Application Healthy. The Job in
-`manifests/tls/iam-preflight.yaml` fails at depth 1 instead, with the Secret's name.
+`manifests/iam-preflight/preflight.yaml` fails at depth 1 instead, with the Secret's name.
 
 WHERE THE CHECK SITS (ADR-0480: beside the writer). The live writer is `make secrets` in this
 repository's Makefile (`create secret generic iam-keys`). The chart's create-only hook
@@ -13,8 +13,7 @@ a bad 1Password load, which is this repository's writer, and the check sits here
 
 WHAT THESE TESTS HOLD, each refused by a named mutation:
 
-  1. The Job exists, in `yadgar`, at a wave AFTER every other object in `manifests/tls/` (so a failure
-     cannot hold back the ClusterIssuer, which has nothing to do with it), with `Replace=true,Force=true`, `backoffLimit: 4` and
+  1. The Job exists, in `yadgar`, alone in its own directory, with `Replace=true,Force=true`, `backoffLimit: 4` and
      `activeDeadlineSeconds: 300` (the shape of `manifests/estate-front/runner-preflight.yaml`).
   2. It reads the Secret through an `optional: true` volume, never through the API, and holds no
      ServiceAccount token. No Role is shipped.
@@ -25,9 +24,10 @@ WHAT THESE TESTS HOLD, each refused by a named mutation:
   4. Each key must be EXACTLY 32 bytes, the length `iam` demands (`src/crypto.rs`, `read_key`:
      `bytes.len() != 32` is `WrongLength`). A trailing newline from a bad `op document get` makes 33.
   5. The keys it requires are the keys the one writer writes.
-  6. The `tls` Application, which sources the Job's directory into `yadgar`, keeps the shared `retry`
-     block, without which a Failed Job outlives its cause (ledger 75). No new Application is added: one
-     would need an edit to `scripts/pin_evidence.py` (`KNOWN_APPLICATIONS`), which a CI workflow runs.
+  6. Its own Application, `iam-keys-preflight`, sources that directory into `yadgar` at an app sync-wave AFTER
+     `yadgar` (the chart that mints a missing Secret, ADR-1086), so a cold install without `make secrets`
+     does not fail here before the Secret can exist. It keeps the shared `retry` block, without which a Failed
+     Job outlives its cause (ledger 75), and `tls` no longer carries the Job (ADR-1893).
 
 Run: python3 -m pytest scripts/tests/test_iam_keys_preflight.py -q
 """
@@ -44,9 +44,11 @@ import yaml
 from test_operator_applications import EXPECTED_RETRY
 
 REPOSITORY = Path(__file__).resolve().parents[2]
-MANIFESTS = REPOSITORY / "manifests" / "tls"
-PREFLIGHT = MANIFESTS / "iam-preflight.yaml"
-APPLICATION = REPOSITORY / "applications" / "tls.yaml"
+MANIFESTS = REPOSITORY / "manifests" / "iam-preflight"
+PREFLIGHT = MANIFESTS / "preflight.yaml"
+APPLICATION = REPOSITORY / "applications" / "iam-keys-preflight.yaml"
+YADGAR = REPOSITORY / "applications" / "yadgar.yaml"
+TLS_MANIFESTS = REPOSITORY / "manifests" / "tls"
 MAKEFILE = REPOSITORY / "Makefile"
 
 SECRET = "iam-keys"
@@ -139,15 +141,10 @@ def test_the_job_is_in_yadgar_with_the_runner_preflight_shape() -> None:
     assert pod_spec(job)["restartPolicy"] == "Never"
 
 
-def test_the_job_runs_after_everything_else_in_the_directory() -> None:
-    job = the_job(documents(PREFLIGHT))
-    others = [
-        d for path in sorted(MANIFESTS.glob("*.yaml"))
-        for d in documents(path)
-        if d["metadata"].get("name") != JOB
-    ]
-    assert others, "the directory holds other objects"
-    assert wave(job) > max(wave(d) for d in others), "a failed Job here must not gate the TLS objects"
+def test_the_job_is_alone_in_its_own_directory() -> None:
+    names = [d["metadata"]["name"] for path in sorted(MANIFESTS.glob("*.yaml")) for d in documents(path)]
+    assert names == [JOB]
+    assert not [p for p in MANIFESTS.iterdir() if p.suffix != ".yaml"]
 
 
 # ---- 2. a volume, not the API ------------------------------------------------------------------
@@ -273,13 +270,30 @@ def test_the_required_keys_are_the_keys_make_secrets_writes() -> None:
 # ---- 6. the Application and its retry ----------------------------------------------------------
 
 
-def test_tls_sources_the_directory_into_yadgar_and_keeps_the_retry_block() -> None:
+def app_wave(path: Path) -> int:
+    application = documents(path)[0]
+    return int(application["metadata"].get("annotations", {}).get(WAVE, "0"))
+
+
+def test_its_own_application_sources_the_directory_into_yadgar_and_keeps_the_retry_block() -> None:
     application = documents(APPLICATION)[0]
     assert application["kind"] == "Application"
-    assert application["metadata"]["name"] == "tls"
-    assert application["spec"]["source"]["path"] == "manifests/tls"
+    assert application["metadata"]["name"] == JOB
+    assert application["spec"]["source"]["path"] == "manifests/iam-preflight"
     assert application["spec"]["destination"]["namespace"] == NAMESPACE
-    assert application["spec"]["syncPolicy"]["retry"] == EXPECTED_RETRY
+    policy = application["spec"]["syncPolicy"]
+    assert policy["retry"] == EXPECTED_RETRY
+    assert policy["automated"] == {"selfHeal": True}
+
+
+def test_its_application_syncs_after_yadgar_so_a_cold_install_can_mint_the_secret_first() -> None:
+    assert app_wave(APPLICATION) > app_wave(YADGAR)
+
+
+def test_tls_no_longer_carries_the_job() -> None:
+    assert not list(TLS_MANIFESTS.glob("iam-*"))
+    for path in TLS_MANIFESTS.glob("*.yaml"):
+        assert all(d["metadata"].get("name") != JOB for d in documents(path))
 
 
 def test_sh_is_available() -> None:

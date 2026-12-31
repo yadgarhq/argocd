@@ -84,7 +84,7 @@ MANIFEST_DIGESTS: dict[str, str] = {
     # NOT FROM deploy: added by yaadgaar 287 (stage 2 of
     # `plans/bootstrap-automation.md`). The `iam-keys` preflight;
     # `test_iam_keys_preflight.py` holds what it does, this pins its bytes.
-    "manifests/tls/iam-preflight.yaml": "38441c1d3306d0813290967ab0603cb7d70ab720a82588713dec39e2bb69a6d1",
+    "manifests/iam-preflight/preflight.yaml": "725014a2fae8ebe6ef94cc1135620d50d1e36c7647559c5098ef74bc30e20eae",
     "manifests/estate-front/edge-service.yaml": "0cb712e37ea851ef7cb8c7c824f1dd00b6b83b76e5024206122316f43ae02ee1",
     "manifests/estate-front/networkpolicy.yaml": "cbf75b1456c741f2a927d9e50e4ae36068df41d6ff7431c2daadabe1c7158fe7",
     # NOT FROM deploy: added by yaadgaar 287 (stage 1 of
@@ -145,6 +145,14 @@ CHILDREN: dict[str, dict] = {
         },
         "values_digest": "97884c28756662a6d7c6f2528395dcec0e0e3632c02a5c3debb0268183d25155",
         "unchanged": {"project": "default", "destination": {"server": DESTINATION, "namespace": "estate-front"}},
+        "sync_policy": s0("CreateNamespace=true"),
+    },
+    "iam-keys-preflight": {
+        # NOT FROM deploy: added by yaadgaar 287 (stage 2). AFTER `yadgar` (no wave, so 0), whose chart mints a
+        # missing `iam-keys` Secret (ADR-1086); on a cold install the check must not run before that.
+        "annotations": {"argocd.argoproj.io/sync-wave": "1"},
+        "source": {"repoURL": THIS_REPOSITORY, "targetRevision": "main", "path": "manifests/iam-preflight"},
+        "unchanged": {"project": "default", "destination": {"server": DESTINATION, "namespace": "yadgar"}},
         "sync_policy": s0("CreateNamespace=true"),
     },
     "tls": {
