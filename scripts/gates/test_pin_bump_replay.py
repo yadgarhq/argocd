@@ -243,7 +243,8 @@ OPERATOR_OBJECTS = {"cert-manager": 50, "envoy-gateway": 40, "keda": 29, "mariad
 # The estate on 2026-10-31: 13 Applications under `applications/` and root.
 ESTATE = sorted(
     {
-        "arc", "argocd", "cert-manager", "envoy-gateway", "estate-front", "estate-front-runner", "keda", "mariadb-operator",
+        "arc", "argocd", "cert-manager", "envoy-gateway", "estate-front", "estate-front-runner", "iam-keys-preflight", "keda",
+        "mariadb-operator",
         "post-merge-verifier", "post-merge-verifier-runner", "prometheus", "root", "tls", "yadgar",
     }
 )
