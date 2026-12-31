@@ -81,6 +81,10 @@ def canonical_digest(value: object) -> str:
 # EXCEPT `ca-preflight.yaml` (see its own comment below: ledger 1223 diverged
 # it deliberately).
 MANIFEST_DIGESTS: dict[str, str] = {
+    # NOT FROM deploy: added by yaadgaar 287 (stage 2 of
+    # `plans/bootstrap-automation.md`). The `iam-keys` preflight;
+    # `test_iam_keys_preflight.py` holds what it does, this pins its bytes.
+    "manifests/tls/iam-preflight.yaml": "38441c1d3306d0813290967ab0603cb7d70ab720a82588713dec39e2bb69a6d1",
     "manifests/estate-front/edge-service.yaml": "0cb712e37ea851ef7cb8c7c824f1dd00b6b83b76e5024206122316f43ae02ee1",
     "manifests/estate-front/networkpolicy.yaml": "cbf75b1456c741f2a927d9e50e4ae36068df41d6ff7431c2daadabe1c7158fe7",
     # NOT FROM deploy: added by yaadgaar 287 (stage 1 of
