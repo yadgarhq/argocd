@@ -882,6 +882,30 @@ def image_repository(reference: str) -> str:
     return named.rsplit(":", 1)[0] if ":" in last else named
 
 
+def live_image_problems(key: str, path: str, live_image, head_image, modules: dict[str, str] | None, why: str = "") -> list[str]:
+    """Step 8, one changed image path: the live image against the head's, as `pin_bump.judge_image` holds E1.
+
+    The repository must be unmoved, be `ghcr.io/yadgarhq/<module>` and name a dependency of the target parent
+    chart. `modules` is None when that chart could not be read (`why`), a refusal and never a pass.
+    """
+    if not isinstance(live_image, str) or not isinstance(head_image, str):
+        return [f"head diff image: {key} {path} is not a string image on both sides"]
+    pin_bump = _load("pin_bump")
+    old_repository, repository = image_repository(live_image), image_repository(head_image)
+    problems = []
+    if repository != old_repository:
+        problems.append(f"head diff image: {key} {path} repository moved {old_repository} -> {repository}")
+    registry = pin_bump.REGISTRY
+    module = repository[len(registry) :] if repository.startswith(registry) else ""
+    if not module or "/" in module:
+        problems.append(f"head diff image: {key} {path} repository {repository} is not {registry}<module>")
+    elif modules is None:
+        problems.append(f"head diff image: {key} {path} the target chart's dependencies could not be read ({why})")
+    elif module not in modules:
+        problems.append(f"head diff image: {key} {path} image of {module}, which is no dependency of the parent")
+    return problems
+
+
 def render_problems(base: dict[str, dict], head: dict[str, dict]) -> list[str]:
     """Step 7: base render against head render, every object, hooks included."""
     problems: list[str] = []
@@ -1184,10 +1208,15 @@ def operator_judgment(
 # ── run ─────────────────────────────────────────────────────────────────────
 
 
+def default_modules_of(target: str) -> dict[str, str]:
+    pin_bump = _load("pin_bump")
+    return pin_bump.modules_of(pin_bump.Net().chart_yaml(target))
+
+
 def dry_run(
     repo: Path, base: str, sha: str, cluster, *, render: Callable[[bytes], list] | None = None,
     runner: Callable = subprocess.run, platform_of: Callable[[str], str] | None = None,
-    render_operator: Callable[[str, str], list] | None = None,
+    render_operator: Callable[[str, str], list] | None = None, modules_of: Callable[[str], dict[str, str]] | None = None,
 ) -> dict:
     """The E2-interim result for `sha` judged by main at `base`. Raises InfrastructureError for a failure of the run."""
     result = {
@@ -1268,6 +1297,7 @@ def dry_run(
             baseline.append(problem)
         baseline += [f"baseline not empty: {key} {path}" for path in differences(document, live[key])]
     objects = []
+    modules, modules_error = None, ""
     for key, document in sorted(head_steady.items()):
         if key not in live:
             continue
@@ -1282,6 +1312,18 @@ def dry_run(
             if not _load("pin_bump").rollout_tuning(live[key], document, path)
             and (kind not in WORKLOAD_KINDS or not MODULE_IMAGE_PATH.fullmatch(path))
         ]
+        image_paths = [p for p in paths if kind in WORKLOAD_KINDS and MODULE_IMAGE_PATH.fullmatch(p)]
+        if image_paths and modules is None and not modules_error:
+            try:
+                modules = (modules_of or default_modules_of)(target)
+            except Exception as error:  # noqa: BLE001  (an unreadable chart is a refusal, never a pass)
+                modules_error = str(error) or type(error).__name__
+        for path in image_paths:
+            try:
+                before, after = _at(live[key], path), _at(document, path)
+            except (KeyError, IndexError, TypeError):  # an image absent on one side is no image to compare
+                before = after = None
+            problems += live_image_problems(key, path, before, after, modules, modules_error)
     compared = len(base_steady)
     selectors = {}
     if operators:

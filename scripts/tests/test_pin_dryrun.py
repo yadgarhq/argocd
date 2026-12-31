@@ -232,11 +232,19 @@ class NoCluster:
         raise AssertionError(f"the cluster was read before the refusal: {cmd}")
 
 
-def run(repo: Path, sha: str, *, kubectl=None, render: Render | None = None, base: str | None = None, platform_of=None) -> dict:
+MODULES = {"gateway": "0.12.13", "wait": "0.1.1", "seeder": "0.1.1", "preflight": "0.1.1", "platform": "0.2.6"}
+
+
+def run(
+    repo: Path, sha: str, *, kubectl=None, render: Render | None = None, base: str | None = None, platform_of=None, modules_of=None
+) -> dict:
     """The dry run; the target chart's `platform` is the pinned one unless `platform_of` says otherwise (car C10)."""
     cluster = verify_handover.Cluster(CONTEXT, runner=kubectl if kubectl is not None else Kubectl())
     platform_of = platform_of or (lambda target: "0.2.6")
-    return pin_dryrun.dry_run(repo, base or main_sha(repo), sha, cluster, render=render or Render(), platform_of=platform_of)
+    return pin_dryrun.dry_run(
+        repo, base or main_sha(repo), sha, cluster, render=render or Render(), platform_of=platform_of,
+        modules_of=modules_of or (lambda target: dict(MODULES)),
+    )
 
 
 def items(live: dict, key: str) -> list:
@@ -1575,3 +1583,70 @@ def test_a_platform_ack_on_a_pin_move_is_refused(platform_repo: Path) -> None:
     result = run_platform(platform_repo, sha)
     assert result["result"] == "refused"
     assert any("appended entry targets" in p for p in ack_problems(result)), result["problems"]
+
+
+# ── 4b. step 8 judges the image repository itself (yaadgaar 1218) ───────────
+#
+# Step 7 (`render_problems`) and E1 (`pin_bump.judge_image`) also hold the
+# repository. These tests stub step 7 out, so step 8 must refuse alone.
+
+FOREIGN = [
+    "docker.io/evil/gateway:0.12.14@sha256:" + "a" * 64,  # another registry
+    "ghcr.io/evil/gateway:0.12.14@sha256:" + "a" * 64,  # another owner, same tail
+    "ghcr.io/yadgarhq/gateway/sub:0.12.14@sha256:" + "a" * 64,  # right owner, nested path
+    "ghcr.io/yadgarhq/notadep:0.12.14@sha256:" + "a" * 64,  # right shape, no parent dependency
+    "ghcr.io/yadgarhq/wait:0.12.14@sha256:" + "a" * 64,  # a dependency, but not the repository live
+]
+
+
+@pytest.fixture
+def step_seven_blind(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pin_dryrun, "render_problems", lambda base, head: [])
+
+
+@pytest.mark.parametrize("image", FOREIGN)
+def test_step_8_refuses_a_foreign_repository_in_a_container(repo: Path, step_seven_blind: None, image: str) -> None:
+    def swap(documents: list) -> None:
+        by_kind_name(documents, "Deployment", "gateway")["spec"]["template"]["spec"]["containers"][0]["image"] = image
+
+    result = judged(repo, head_with(swap))
+    assert result["result"] == "red"
+    assert any("head diff image" in p and "containers[0].image" in p for p in result["problems"]), result["problems"]
+
+
+@pytest.mark.parametrize("image", [i.replace("gateway", "wait", 1) if "gateway" in i else i.replace("wait", "gateway", 1) for i in FOREIGN])
+def test_step_8_refuses_a_foreign_repository_in_an_init_container(repo: Path, step_seven_blind: None, image: str) -> None:
+    def swap(documents: list) -> None:
+        by_kind_name(documents, "Deployment", "gateway")["spec"]["template"]["spec"]["initContainers"][0]["image"] = image
+
+    result = judged(repo, head_with(swap))
+    assert result["result"] == "red"
+    assert any("head diff image" in p and "initContainers[0].image" in p for p in result["problems"]), result["problems"]
+
+
+def test_step_8_refuses_when_the_parent_chart_cannot_be_read(repo: Path, step_seven_blind: None) -> None:
+    def unreadable(target: str) -> dict:
+        raise RuntimeError("no network")
+
+    sha = pin_branch(repo, table_docs=head_documents())
+    result = run(repo, sha, render=Render({PIN: base_documents(), TARGET: head_documents()}), modules_of=unreadable)
+    assert result["result"] == "red"
+    assert any("head diff image" in p and "no network" in p for p in result["problems"]), result["problems"]
+
+
+def test_step_8_refuses_an_unmoved_repository_that_is_not_ghcr_yadgarhq(repo: Path, step_seven_blind: None) -> None:
+    def bump(documents: list) -> None:
+        by_kind_name(documents, "StatefulSet", "nats")["spec"]["template"]["spec"]["containers"][0]["image"] = "docker.io/library/nats:2.12.2@sha256:" + "e" * 64
+
+    result = judged(repo, head_with(bump))
+    assert result["result"] == "red"
+    assert any("head diff image" in p and "is not ghcr.io/yadgarhq/<module>" in p for p in result["problems"]), result["problems"]
+
+
+def test_step_8_refuses_an_unmoved_repository_that_is_no_parent_dependency(repo: Path, step_seven_blind: None) -> None:
+    sha = pin_branch(repo, table_docs=head_documents())
+    result = run(
+        repo, sha, render=Render({PIN: base_documents(), TARGET: head_documents()}), modules_of=lambda target: {"platform": "0.2.6"}
+    )
+    assert result["result"] == "red"
+    assert any("head diff image" in p and "no dependency of the parent" in p for p in result["problems"]), result["problems"]
