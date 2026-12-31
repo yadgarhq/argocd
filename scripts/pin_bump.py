@@ -177,12 +177,22 @@ PLATFORM = "platform"
 WRITER_HELM = "v3.18.4"
 DEFAULT_HELMS = ("/tmp/helm3184/linux-amd64/helm", "helm")  # noqa: S108  (a developer's local helm, read only)
 
-WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "Job"})
+WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "Job", "CronJob"})
 # SEEDS P10: an initContainer image is judged as a container image is, by
 # `judge_image` (its repository unmoved, `ghcr.io/yadgarhq/<module>`, the module
-# moved, the digest its GHCR tag digest). `ephemeralContainers` and a CronJob's
-# `spec.jobTemplate` pod spec (#715) stay outside it.
+# moved, the digest its GHCR tag digest). `ephemeralContainers` stay outside it.
 IMAGE_FIELD = re.compile(r"^spec\.template\.spec\.(?:containers|initContainers)\[\d+\]\.image$")
+# #715: a CronJob's pod spec sits under `spec.jobTemplate`. Its container and
+# initContainer images go through the same `judge_image`; no other CronJob field is admitted.
+CRONJOB_IMAGE_FIELD = re.compile(r"^spec\.jobTemplate\.spec\.template\.spec\.(?:containers|initContainers)\[\d+\]\.image$")
+
+
+def is_image_field(kind: str | None, path: str) -> bool:
+    """True when `path` is a container or initContainer image of a workload of `kind`; each kind has its one pod-spec path."""
+    if kind not in WORKLOAD_KINDS:
+        return False
+    return bool((CRONJOB_IMAGE_FIELD if kind == "CronJob" else IMAGE_FIELD).match(path))
+
 # ROLLOUT TUNING (Max ruled 2026-11-07, argocd#215): `(apiVersion, kind,
 # exact path)` triples that may change beside the images.
 # - `minReadySeconds`: how long a new pod must stay Ready before it counts as
@@ -485,7 +495,7 @@ def classify(renders: dict, old_modules: dict, new_modules: dict, digest_of) -> 
         for path in field_paths(old, new):
             if rollout_tuning(old, new, path):
                 continue
-            if old.get("kind") not in WORKLOAD_KINDS or not IMAGE_FIELD.match(path):
+            if not is_image_field(old.get("kind"), path):
                 reasons.append(f"{key}: field {path} changed; only a workload's container image may change")
                 continue
             entry, problems = judge_image(key, path, at(old, path), at(new, path), old_modules, new_modules, digest_of)
@@ -1897,7 +1907,8 @@ def rendered_env(documents: list, module: str) -> set[str] | None | bool:
     for document in documents:
         if not isinstance(document, dict) or document.get("kind") not in WORKLOAD_KINDS:
             continue
-        pod = ((document.get("spec") or {}).get("template") or {}).get("spec") or {}
+        template = ((document.get("spec") or {}).get("jobTemplate") or {}).get("spec") if document["kind"] == "CronJob" else document.get("spec")
+        pod = ((template or {}).get("template") or {}).get("spec") or {}
         for container in (pod.get("containers") or []) + (pod.get("initContainers") or []):
             if split_image(str(container.get("image", "")))[0] != REGISTRY + module:
                 continue

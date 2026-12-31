@@ -295,9 +295,20 @@ IMAGE_PATH = re.compile(r"spec\.template\.spec\.containers\[\d+\]\.image")
 # as `pin_bump.IMAGE_FIELD` does; E1 checks its module and digest. Step 9 (the
 # operator Applications) keeps `IMAGE_PATH`, as `pin_bump.classify_platform` does.
 MODULE_IMAGE_PATH = re.compile(r"spec\.template\.spec\.(?:containers|initContainers)\[\d+\]\.image")
-WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "Job"})
+# #715: a CronJob's pod spec sits under `spec.jobTemplate`; its images go through the same checks, at its own path.
+CRONJOB_MODULE_IMAGE_PATH = re.compile(r"spec\.jobTemplate\.spec\.template\.spec\.(?:containers|initContainers)\[\d+\]\.image")
+WORKLOAD_KINDS = frozenset({"Deployment", "StatefulSet", "Job", "CronJob"})
+
+
+def module_image_path(kind: str | None, path: str) -> bool:
+    """True when `path` is a container or initContainer image of a workload of `kind`; each kind has its one pod-spec path."""
+    if kind not in WORKLOAD_KINDS:
+        return False
+    return bool((CRONJOB_MODULE_IMAGE_PATH if kind == "CronJob" else MODULE_IMAGE_PATH).fullmatch(path))
+
+
 WATCHED_GROUPS = frozenset({"apps", "batch", "*"})
-WATCHED_RESOURCES = frozenset({"deployments", "statefulsets", "jobs", "*", "*/*"})
+WATCHED_RESOURCES = frozenset({"deployments", "statefulsets", "jobs", "cronjobs", "*", "*/*"})
 
 NOT_RUN = ("admission webhooks (interim: no server dry run)", "server defaulting")
 
@@ -919,7 +930,7 @@ def render_problems(base: dict[str, dict], head: dict[str, dict]) -> list[str]:
                 continue
             # The key carries the kind, so `old` and `new` share it. This clause is
             # the only guard on a hook of a non-workload kind (hooks skip READS).
-            if new.get("kind") not in WORKLOAD_KINDS or not MODULE_IMAGE_PATH.fullmatch(path):
+            if not module_image_path(new.get("kind"), path):
                 problems.append(f"render diff outside the image rule: {key} {path}")
                 continue
             before, after = _at(old, path), _at(new, path)
@@ -1310,9 +1321,9 @@ def dry_run(
             f"head diff outside the image rule: {key} {path}"
             for path in paths
             if not _load("pin_bump").rollout_tuning(live[key], document, path)
-            and (kind not in WORKLOAD_KINDS or not MODULE_IMAGE_PATH.fullmatch(path))
+            and not module_image_path(kind, path)
         ]
-        image_paths = [p for p in paths if kind in WORKLOAD_KINDS and MODULE_IMAGE_PATH.fullmatch(p)]
+        image_paths = [p for p in paths if module_image_path(kind, p)]
         if image_paths and modules is None and not modules_error:
             try:
                 modules = (modules_of or default_modules_of)(target)
