@@ -508,7 +508,7 @@ def platform_versions(files: dict[str, str | None], side: str, skip: tuple[str, 
 KNOWN_APPLICATIONS = tuple(
     f"applications/{name}.yaml"
     for name in (
-        "arc", "argocd", "cert-manager", "cloudnative-pg", "envoy-gateway", "estate-front", "estate-front-runner", "keda",
+        "arc", "argocd", "cert-manager", "cloudnative-pg", "envoy-gateway", "estate-front", "estate-front-runner", "iam-keys-preflight", "keda",
         "mariadb-operator", "post-merge-verifier", "post-merge-verifier-runner", "prometheus", "tls", "yadgar",
     )
 )
