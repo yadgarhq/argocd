@@ -1,0 +1,166 @@
+# A loud, depth-1 failure for the `estate-runner-github` Secret (stage 1 of
+# `plans/bootstrap-automation.md` in yadgarhq/docs, yaadgaar 287).
+#
+# WITHOUT THIS JOB A MISSING SECRET IS DEPTH 4. Argo has no health check that
+# reaches the credential, so `estate-front` and `estate-front-runner` read
+# Synced and Healthy with no runner at all. The only evidence is `failed to
+# resolve app config` in the controller's log, in `arc-systems`. Every
+# dispatched smoke run then queues until GitHub cancels it. This Job fails the
+# `estate-front` Application itself, and names the Secret.
+#
+# THE ONE WRITER IS `make secrets` in this repository's Makefile (ADR-0480: the
+# check sits beside the thing that writes). The three keys below are the keys
+# that pipeline writes, held equal by
+# `scripts/tests/test_estate_runner_preflight.py`.
+#
+# A VOLUME, NOT AN API GET, and that is not a style choice. Unlike
+# `manifests/tls/ca-preflight.yaml`, this Job runs in `estate-front`, and
+# `networkpolicy.yaml` beside it selects EVERY pod in the namespace
+# (`podSelector: {}`). Its egress refuses the API server: `kubernetes.default`
+# is 10.96.0.1 inside the excepted Service range, and after DNAT it is
+# 10.89.4.4:6443, inside the excepted node range and on a port no rule allows
+# (measured 2026-12-31). An API GET here would time out on every sync. The
+# kubelet reads the Secret instead, so the Job needs no network, no Role, and
+# no ServiceAccount token.
+#
+# `optional: true` IS WHAT MAKES ABSENCE LOUD. A required Secret volume that
+# does not exist leaves the pod in ContainerCreating until the deadline, with
+# the reason only in `kubectl describe`. Optional, an absent Secret is an empty
+# directory, and the script names it.
+#
+# METADATA ONLY, ENFORCED RATHER THAN PROMISED. `defaultMode: 0400` makes the
+# files root-owned and unreadable to user 100, and no `fsGroup` hands them to
+# the process's group. The script tests that each key exists and is non-empty
+# (`test -e`, `test -s`: both read the inode, not the content) and prints key
+# names only. It never prints a value, and it could not read one if it tried.
+#
+# SO IT CATCHES ABSENCE, EMPTINESS AND A TRUNCATED PRIVATE KEY (under 1000
+# bytes, by `stat -c %s`, a size and never a byte), and the success line says
+# so. It does not prove the private key is a valid PEM, that it belongs to
+# app 4814165, or that installation 158692002 still has it. A full-length but
+# garbled key passes this Job. Proving the key needs the value
+# and a GitHub call, which this Job deliberately does not make.
+#
+# WAVE -1, ahead of `networkpolicy.yaml` and `edge-service.yaml` (wave 0).
+# Argo gates each wave on the previous one going Healthy, so a failed Job here
+# stops the rest of the Application and turns it Degraded. Neither object
+# behind it is useful to a runner that cannot authenticate.
+#
+# `Replace=true,Force=true` and the `retry` block on
+# `applications/estate-front.yaml` for the reasons
+# `manifests/tls/ca-preflight.yaml` gives at length (ledger 75): a Job's
+# template is immutable, and a Failed Job is terminal and Argo does not re-run
+# it. Each retry recreates this Job, so it goes green on its own once the
+# Secret is loaded. The log is not durable for the same reason; the durable
+# record is MIGRATION_NOTES.md, "The estate-front runner".
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: estate-runner-preflight
+  namespace: estate-front
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-options: Replace=true,Force=true
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: estate-runner-preflight }
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 100
+        seccompProfile: { type: RuntimeDefault }
+      volumes:
+        - name: credential
+          secret:
+            secretName: estate-runner-github
+            optional: true
+            defaultMode: 0400
+      containers:
+        - name: preflight
+          # The same pinned image as `manifests/tls/ca-preflight.yaml`, for its
+          # shell only: already on the nodes, and this script needs no curl.
+          image: curlimages/curl:8.16.0
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+
+              dir="/run/estate-runner-github"
+              keys="github_app_id github_app_installation_id github_app_private_key"
+
+              # An absent optional Secret is a directory with no key in it.
+              # Plain `ls`, not `ls -A`: the kubelet's atomic writer keeps its
+              # own `..data` entries there, which are not keys.
+              if [ -z "$(ls "$dir")" ]; then
+                printf '%s\n' \
+                  'Secret "estate-runner-github" is missing from namespace "estate-front".' \
+                  '' \
+                  'The estate-front runner cannot register without it: the ARC' \
+                  'listener authenticates as the yadgarhq-bot GitHub App with it.' \
+                  'It is data-bearing and is never in git. Load it from 1Password' \
+                  'with the one writer, in yadgarhq/argocd:' \
+                  '' \
+                  '  make secrets' \
+                  '' \
+                  'Then delete the listener pod in arc-systems, which does not' \
+                  're-read the Secret on its own (MIGRATION_NOTES.md, "The' \
+                  'estate-front runner").' \
+                  '' \
+                  'Argo retries this failed sync on its own (the retry block in' \
+                  'applications/estate-front.yaml): 6 attempts, about 13 minutes.' \
+                  'If that has run out, one command starts it again:' \
+                  '' \
+                  '  kubectl -n estate-front delete job estate-runner-preflight' >&2
+                exit 1
+              fi
+
+              bad=0
+              for key in $keys; do
+                if [ ! -e "$dir/$key" ]; then
+                  echo "estate-runner-github: missing key: $key" >&2
+                  bad=1
+                elif [ ! -s "$dir/$key" ]; then
+                  echo "estate-runner-github: empty key: $key" >&2
+                  bad=1
+                fi
+              done
+              # A GitHub App private key is a PEM of about 1700 bytes. A short
+              # one is a garbled or truncated load. `stat` reads the inode, not
+              # the content, and prints a number, never a byte of the value.
+              if [ -s "$dir/github_app_private_key" ]; then
+                size=$(stat -c %s "$dir/github_app_private_key")
+                if [ "$size" -lt 1000 ]; then
+                  echo "estate-runner-github: key github_app_private_key is $size bytes, too short for a GitHub App PEM (over 1000)" >&2
+                  bad=1
+                fi
+              fi
+              if [ "$bad" -ne 0 ]; then
+                printf '%s\n' \
+                  '' \
+                  'Secret "estate-runner-github" in "estate-front" is present but' \
+                  'incomplete. Reload it with `make secrets` in yadgarhq/argocd,' \
+                  'then delete the listener pod in arc-systems.' >&2
+                exit 1
+              fi
+
+              echo "estate-runner-github: present in estate-front, keys $keys non-empty, private key over 1000 bytes"
+              echo "Not checked: that the key is a valid PEM, belongs to app 4814165,"
+              echo "or that installation 158692002 still has it."
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 32Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - name: credential
+              mountPath: /run/estate-runner-github
+              readOnly: true
