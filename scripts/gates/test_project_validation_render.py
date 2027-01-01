@@ -34,8 +34,8 @@ ORG_GRANTS_ENV = "YADGAR_PROJECT_VALIDATION_ORG_GRANTS"
 PROJECT_VALIDATION_LINE = "projectValidation: { orgGrants: enforcing }"
 # memory-db's own line. Chart 0.62.12 refuses to render when memory-db is `enforcing` and the
 # gateway is `counting` (yaadgaar #1145), so a case that sets the gateway to `counting` must pair it.
-MEMORY_DB_VALIDATION_LINE = 'projectValidation: { mode: "enforcing", orgGrants: "enforcing" }'
-MEMORY_DB_COUNTING_LINE = 'projectValidation: { mode: "enforcing", orgGrants: "counting" }'
+MEMORY_DB_VALIDATION_LINE = 'projectValidation: { orgGrants: "enforcing" }'
+MEMORY_DB_COUNTING_LINE = 'projectValidation: { orgGrants: "counting" }'
 
 
 def gateway_deployments(documents: list) -> list:
