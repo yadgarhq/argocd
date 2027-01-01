@@ -19,25 +19,31 @@ A migration is admitted only when ALL of these hold:
 | Class | Statement |
 | --- | --- |
 | A | `CREATE TABLE [IF NOT EXISTS] t (…) [ENGINE=InnoDB] [CHARSET] [COLLATE] [COMMENT]`: no OR REPLACE, TEMPORARY, SELECT, LIKE, VALUES, TABLE, WITH |
-| B | `CREATE INDEX [IF NOT EXISTS] i ON t (cols) [USING BTREE or HASH] [COMMENT '…']`, or PostgreSQL's `… ON t USING <method> (cols) [WITH (name = literal, …)]`: non-unique |
+| B | `CREATE INDEX [IF NOT EXISTS] i ON t (cols) [USING BTREE or HASH] [COMMENT '…']`, or PostgreSQL's `… ON t USING <method> (cols) [WITH (name = value, …)]`: non-unique |
 | C | `ALTER TABLE t ADD COLUMN …[, ADD COLUMN …]`: each nullable or `NOT NULL DEFAULT <literal>`; `VECTOR(n)` with 1 ≤ n ≤ 2000 |
 | D | `INSERT [IGNORE] INTO t (cols) VALUES (literals)[, …]` whose (module, table, cols) is allowlisted |
 
 Class B's PostgreSQL form (yaadgaar 1164; memory-db is on PostgreSQL 17,
-ADR-1638) names its access method before the key parts: one of
-`INDEX_METHODS` (btree, hash, gin, gist, bm25, hnsw), any other red. Each key
-part is a bare column with ASC or DESC: an expression, an operator class and a
-prefix are red, and so is an unquoted PostgreSQL reserved word (`PG_RESERVED`:
-CONCURRENTLY, CURRENT_USER, …) as the index, table or column name. Only
-`WITH (name = literal, …)` may follow, each name once, each value a
-single-quoted string, a number, TRUE, FALSE, ON or OFF; INCLUDE, WHERE,
-TABLESPACE and anything else are red.
+ADR-1638) is admitted only for a module on `POSTGRES_MODULES` (memory-db,
+wiki-db; yaadgaar 1356): MariaDB refuses it at apply. It names its access
+method before the key parts: one of `INDEX_METHODS` (btree, hash, gin, gist,
+bm25, hnsw), any other red. Each key part is a bare column with ASC or DESC: an
+expression, an operator class and a prefix are red, and so is an unquoted
+PostgreSQL reserved word (`PG_RESERVED`: CONCURRENTLY, CURRENT_USER, …) as the
+index, table or column name; a backtick-quoted identifier (MariaDB quoting) is
+red anywhere in the statement. Only `WITH (name = value, …)` may follow, each
+name once, held to its method's list (`INDEX_PARAMETERS`, yaadgaar 1356):
+btree fillfactor 10..100 and deduplicate_items; hash and gist fillfactor
+10..100; gin fastupdate and gin_pending_list_limit (64 up); hnsw m 2..100 and
+ef_construction 4..1000; bm25 text_config, a single-quoted unqualified name.
+A boolean is an unquoted ON, OFF, TRUE or FALSE, an integer an unsigned one.
+INCLUDE, WHERE, TABLESPACE and anything else are red.
 
 One operator-class shape is admitted (yaadgaar 1172, memory-db M18, ADR-1832):
 `USING hnsw (column <opclass>)` with ONE key part, the opclass an unquoted,
 unqualified word from `HNSW_OPCLASSES` (vector_cosine_ops only), no ASC, DESC
-or opclass parameters after it. Its WITH clause is narrower than the general
-one: only `m` (2..100) and `ef_construction` (4..1000), each once, each an
+or opclass parameters after it. Its WITH clause is hnsw's, as without an
+opclass: only `m` (2..100) and `ef_construction` (4..1000), each once, each an
 unsigned integer, the bounds pgvector's own (`src/hnsw.h`). Any other operator
 class, an operator class on another method and any other WITH key are red.
 
@@ -71,7 +77,8 @@ statement, and after the column list only `ENGINE [=] InnoDB`, `[DEFAULT]
 `COMMENT [=] '…'` are allowed, each once: DATA / INDEX DIRECTORY, CONNECTION,
 another engine and PARTITION BY are red. Class C allows per spec only: a type from `COLUMN_TYPES` and its
 literal arguments, or pgvector's `VECTOR(n)` with exactly one unsigned integer n, 1 ≤ n ≤ `VECTOR_MAX_DIMENSIONS`
-(2000, pgvector's HNSW limit, so every admitted column can take the admitted index; yaadgaar 1172), UNSIGNED / SIGNED / ZEROFILL, CHARACTER SET
+(2000, pgvector's HNSW limit, so every admitted column can take the admitted index; yaadgaar 1172; on a VECTOR column
+no CHARACTER SET, no COLLATE and no DEFAULT but DEFAULT NULL, yaadgaar 1356), UNSIGNED / SIGNED / ZEROFILL, CHARACTER SET
 / CHARSET / COLLATE, NULL or NOT NULL, DEFAULT <literal>, COMMENT '<literal>',
 AFTER <column> / FIRST, and IF NOT EXISTS, each attribute once; a TIMESTAMP
 needs an explicit NULL or a literal DEFAULT; an inline UNIQUE, PRIMARY KEY,
@@ -506,7 +513,7 @@ def _not_reserved(token: Token | None, what: str) -> None:
         raise Red(f"{token.value} is a PostgreSQL reserved word, not usable as the {what} name in the PostgreSQL form")
 
 
-def _create_index(cursor: Cursor) -> str:
+def _create_index(cursor: Cursor, module: str) -> str:
     cursor.accept("IF", "NOT", "EXISTS")
     index = cursor.peek()
     cursor.name("index")
@@ -514,6 +521,13 @@ def _create_index(cursor: Cursor) -> str:
     table = cursor.peek()
     cursor.name("table")
     if cursor.accept("USING"):
+        if module not in POSTGRES_MODULES:
+            raise Red(
+                f"the PostgreSQL index form (ON t USING <method> (…)) is not admitted for {module}, which is not on "
+                f"PostgreSQL (POSTGRES_MODULES: {', '.join(sorted(POSTGRES_MODULES))})"
+            )
+        if any(token.kind == "ident" and token.raw.startswith("`") for token in cursor.items):
+            raise Red("a backtick-quoted identifier is not admitted in the PostgreSQL form (MariaDB quoting; PostgreSQL refuses it)")
         _not_reserved(index, "index")
         _not_reserved(table, "table")
         return _postgres_index(cursor)
@@ -544,6 +558,63 @@ def _create_index(cursor: Cursor) -> str:
 HNSW_OPCLASSES = ("VECTOR_COSINE_OPS",)
 # pgvector `src/hnsw.h`: HNSW_MIN_M / HNSW_MAX_M and HNSW_MIN_EF_CONSTRUCTION / HNSW_MAX_EF_CONSTRUCTION.
 HNSW_PARAMETERS = {"m": (2, 100), "ef_construction": (4, 1000)}
+
+# The modules whose store is PostgreSQL (CloudNativePG `Cluster`, ADR-1638): only these may use the PostgreSQL index
+# form (yaadgaar 1356). Every other -db module runs MariaDB, which refuses `ON t USING <method> (…)` at apply. A new
+# PostgreSQL module needs an entry here, in its own hook-surface PR, before its first such migration auto-pins.
+POSTGRES_MODULES = frozenset({"memory-db", "wiki-db"})
+
+# yaadgaar 1356: each access method's storage parameters, each once, each value typed and bounded. `BOOLEAN` is an
+# unquoted ON, OFF, TRUE or FALSE; a `(low, high)` pair an unsigned integer in range (at most 9 digits,
+# `_unsigned_integer`); `TEXT_CONFIG` a single-quoted unqualified configuration name. Any other key is red.
+BOOLEAN, TEXT_CONFIG = "boolean", "text_config"
+TEXT_CONFIG_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}", re.ASCII)
+INDEX_PARAMETERS: dict[str, dict[str, object]] = {
+    # PostgreSQL 17 `reloptions.c`: fillfactor 10..100 for btree, hash and gist; deduplicate_items and fastupdate are
+    # booleans; gin_pending_list_limit is 64 kB up (the 9-digit cap bounds it far below MAX_KILOBYTES).
+    "BTREE": {"fillfactor": (10, 100), "deduplicate_items": BOOLEAN},
+    "HASH": {"fillfactor": (10, 100)},
+    "GIST": {"fillfactor": (10, 100)},
+    "GIN": {"fastupdate": BOOLEAN, "gin_pending_list_limit": (64, 2147483647)},
+    "HNSW": dict(HNSW_PARAMETERS),
+    # pg_textsearch: `text_config` only, the one key memory-db uses (migration 3). Its other tuning keys stay red.
+    "BM25": {"text_config": TEXT_CONFIG},
+}
+
+
+def _storage_parameters(cursor: Cursor, method: Token) -> None:
+    """`WITH (name = value, …)` after the key parts, held to `INDEX_PARAMETERS[method]` (yaadgaar 1356)."""
+    if not cursor.accept("WITH"):
+        return
+    label, allowed = method.value.lower(), INDEX_PARAMETERS[method.value]
+    seen: set[str] = set()
+    for part in _split_commas(cursor.group()):
+        parameter = Cursor(part)
+        key = parameter.peek()
+        if key is None or key.kind != "word" or key.value.lower() not in allowed:
+            shown_key = "none" if key is None else key.raw or key.value
+            raise Red(f"{label} storage parameter {shown_key} is not admitted (only {', '.join(allowed)})")
+        name = parameter.name("storage parameter").lower()
+        if name in seen:
+            raise Red(f"{label} storage parameter {name} given twice")
+        seen.add(name)
+        if not parameter.punct("="):
+            raise Red(f"{label} storage parameter {name} without = <value>")
+        rule, value = allowed[name], parameter.peek()
+        if rule == BOOLEAN:
+            if value is None or not value.is_word("ON", "OFF", "TRUE", "FALSE"):
+                raise Red(f"{label} storage parameter {name} takes an unquoted on, off, true or false")
+        elif rule == TEXT_CONFIG:
+            if not _single_quoted(value) or not TEXT_CONFIG_NAME.fullmatch(value.value):
+                raise Red(f"{label} storage parameter {name} takes a single-quoted unqualified configuration name")
+        else:
+            low, high = rule
+            number = _unsigned_integer(value)
+            if number is None or not low <= number <= high:
+                raise Red(f"{label} storage parameter {name} takes an unsigned integer from {low} to {high}")
+        parameter.take()
+        if not parameter.done():
+            raise Red(f"{label} storage parameter {name} takes one value")
 
 
 def _unsigned_integer(token: Token | None) -> int | None:
@@ -583,29 +654,9 @@ def _hnsw_opclass_index(cursor: Cursor, key_parts: list[list[Token]], method: To
     if not column.done():
         raise Red("an operator class takes nothing after it in the PostgreSQL form (no qualifier, parameters, ASC or DESC)")
     cursor.extensions.add("vector")
-    if cursor.accept("WITH"):
-        seen: set[str] = set()
-        for part in _split_commas(cursor.group()):
-            parameter = Cursor(part)
-            key = parameter.peek()
-            if key is None or key.kind != "word" or key.value.lower() not in HNSW_PARAMETERS:
-                shown_key = "none" if key is None else key.raw or key.value
-                raise Red(f"hnsw storage parameter {shown_key} is not admitted with an operator class (only m, ef_construction)")
-            name = parameter.name("storage parameter").lower()
-            if name in seen:
-                raise Red(f"hnsw storage parameter {name} given twice")
-            seen.add(name)
-            low, high = HNSW_PARAMETERS[name]
-            if not parameter.punct("="):
-                raise Red(f"hnsw storage parameter {name} without = <integer>")
-            value = _unsigned_integer(parameter.peek())
-            if value is None or not low <= value <= high:
-                raise Red(f"hnsw storage parameter {name} takes an unsigned integer from {low} to {high}")
-            parameter.take()
-            if not parameter.done():
-                raise Red(f"hnsw storage parameter {name} takes one integer")
+    _storage_parameters(cursor, method)
     if not cursor.done():
-        raise Red(f"index option {cursor.take().value} is not admitted in the PostgreSQL form (only WITH (name = literal, …))")
+        raise Red(f"index option {cursor.take().value} is not admitted in the PostgreSQL form (only WITH (name = value, …))")
     return "B"
 
 
@@ -627,25 +678,9 @@ def _postgres_index(cursor: Cursor) -> str:
         column.accept("ASC") or column.accept("DESC")
         if not column.done():
             raise Red("an index key part other than a column is not admitted in the PostgreSQL form (no expression or operator class)")
-    if cursor.accept("WITH"):
-        seen: set[str] = set()
-        for part in _split_commas(cursor.group()):
-            parameter = Cursor(part)
-            name = parameter.name("storage parameter")
-            if name.lower() in seen:
-                raise Red(f"index storage parameter {name} given twice")
-            seen.add(name.lower())
-            if not parameter.punct("="):
-                raise Red(f"index storage parameter {name} without = <literal>")
-            value = parameter.peek()
-            if value is not None and value.is_word("ON", "OFF"):
-                parameter.take()
-            elif value is None or value.is_word("NULL") or not _literal(parameter):
-                raise Red(f"index storage parameter {name} takes a single-quoted string, a number, TRUE, FALSE, ON or OFF")
-            if not parameter.done():
-                raise Red(f"index storage parameter {name} takes one literal")
+    _storage_parameters(cursor, method)
     if not cursor.done():
-        raise Red(f"index option {cursor.take().value} is not admitted in the PostgreSQL form (only WITH (name = literal, …))")
+        raise Red(f"index option {cursor.take().value} is not admitted in the PostgreSQL form (only WITH (name = value, …))")
     return "B"
 
 
@@ -712,15 +747,22 @@ def _add_column(spec: list[Token], extensions: set[str]) -> None:
             once("DEFAULT")
             if cursor.peek() is not None and cursor.peek().is_word("NULL"):
                 cursor.at += 1
+            elif kind.is_word("VECTOR"):
+                # yaadgaar 1356: PostgreSQL refuses a non-vector literal default on a vector column at apply.
+                raise Red(f"column {column}: a VECTOR column takes no DEFAULT but DEFAULT NULL")
             elif _literal(cursor):
                 has_default = True
             else:
                 raise Red(f"column {column}: NOT NULL needs DEFAULT <literal>; a non-literal DEFAULT is not admitted")
         elif cursor.accept("CHARACTER", "SET") or cursor.accept("CHARSET"):
             once("CHARACTER SET")
+            if kind.is_word("VECTOR"):
+                raise Red(f"column {column}: CHARACTER SET is not admitted on a VECTOR column (not a text type)")
             cursor.name("character set")
         elif cursor.accept("COLLATE"):
             once("COLLATE")
+            if kind.is_word("VECTOR"):
+                raise Red(f"column {column}: COLLATE is not admitted on a VECTOR column (not a collatable type)")
             cursor.name("collation")
         elif cursor.accept("COMMENT"):
             once("COMMENT")
@@ -834,7 +876,7 @@ def _classify_statement(
     if cursor.accept("CREATE", "TABLE"):
         found = _create_table(cursor)
     elif cursor.accept("CREATE", "INDEX"):
-        found = _create_index(cursor)
+        found = _create_index(cursor, module)
     elif cursor.accept("ALTER", "TABLE"):
         found = _alter_table(cursor)
     elif cursor.accept("INSERT"):

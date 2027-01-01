@@ -76,20 +76,29 @@ def lit(sql: str) -> str:
     return '"' + sql.replace("\\", "\\\\").replace('"', '\\"') + '".into()'
 
 
-def verdict(sql: str, allowlist: tuple = ()) -> "mc.MigrationVerdict":
-    return mc.classify(lit(sql), module="iam-db", allowlist=allowlist)
+def verdict(sql: str, allowlist: tuple = (), module: str = "iam-db") -> "mc.MigrationVerdict":
+    return mc.classify(lit(sql), module=module, allowlist=allowlist)
 
 
-def green(sql: str, allowlist: tuple = ()) -> str:
-    found = verdict(sql, allowlist)
+def green(sql: str, allowlist: tuple = (), module: str = "iam-db") -> str:
+    found = verdict(sql, allowlist, module)
     assert found.admitted, found.reason
     return found.statement_class
 
 
-def red(sql: str, allowlist: tuple = ()) -> str:
-    found = verdict(sql, allowlist)
+def red(sql: str, allowlist: tuple = (), module: str = "iam-db") -> str:
+    found = verdict(sql, allowlist, module)
     assert not found.admitted, (sql, found.statement_class)
     return found.reason
+
+
+# yaadgaar 1356: the PostgreSQL index form is admitted only for a module on PostgreSQL (`POSTGRES_MODULES`).
+def pg_green(sql: str) -> str:
+    return green(sql, module="memory-db")
+
+
+def pg_red(sql: str) -> str:
+    return red(sql, module="memory-db")
 
 
 # ── the Rust literal ────────────────────────────────────────────────────────
@@ -308,7 +317,7 @@ def test_a_unique_or_optioned_index_is_red(sql: str) -> None:
 
 @pytest.mark.parametrize("method", ["btree", "hash", "gin", "gist", "bm25", "hnsw", "BTREE", "Gin"])
 def test_the_postgresql_index_form_is_class_b_for_an_allowlisted_method(method: str) -> None:
-    assert green(f"CREATE INDEX ix ON t USING {method} (a, b DESC)") == "B"
+    assert pg_green(f"CREATE INDEX ix ON t USING {method} (a, b DESC)") == "B"
 
 
 @pytest.mark.parametrize(
@@ -320,7 +329,7 @@ def test_the_postgresql_index_form_is_class_b_for_an_allowlisted_method(method: 
     ],
 )
 def test_the_postgresql_index_form_takes_a_with_clause_of_literals(sql: str) -> None:
-    assert green(sql) == "B"
+    assert pg_green(sql) == "B"
 
 
 def test_the_real_memory_db_bm25_migration_is_class_b() -> None:
@@ -359,16 +368,16 @@ def test_the_real_memory_db_bm25_migration_is_class_b() -> None:
     ],
 )
 def test_the_postgresql_index_form_is_red_outside_its_grammar(sql: str) -> None:
-    red(sql)
+    pg_red(sql)
 
 
 @pytest.mark.parametrize("method", ["brin", "spgist", "ivfflat", "rum"])
 def test_a_real_postgresql_method_off_the_allowlist_is_red(method: str) -> None:
-    assert "access method" in red(f"CREATE INDEX ix ON t USING {method} (a)")
+    assert "access method" in pg_red(f"CREATE INDEX ix ON t USING {method} (a)")
 
 
 def test_a_null_storage_parameter_is_red() -> None:
-    assert "storage parameter" in red("CREATE INDEX ix ON t USING btree (a) WITH (f = NULL)")
+    assert "storage parameter" in pg_red("CREATE INDEX ix ON t USING btree (a) WITH (f = NULL)")
 
 
 @pytest.mark.parametrize(
@@ -386,7 +395,7 @@ def test_a_null_storage_parameter_is_red() -> None:
     ],
 )
 def test_a_postgresql_reserved_word_as_a_name_is_red_in_the_postgresql_form(sql: str) -> None:
-    assert "reserved word" in red(sql)
+    assert "reserved word" in pg_red(sql)
 
 
 def test_the_reserved_words_are_postgresql_17s_two_reserved_categories() -> None:
@@ -425,7 +434,7 @@ def test_memory_db_m18s_two_migrations_are_admitted(sql: str, expected: str) -> 
     ],
 )
 def test_the_pgvector_boundaries_are_admitted(sql: str) -> None:
-    assert green(sql) in ("B", "C")
+    assert pg_green(sql) in ("B", "C")
 
 
 @pytest.mark.parametrize(
@@ -457,7 +466,7 @@ def test_a_vector_column_without_a_bounded_positive_dimension_is_red(sql: str) -
 )
 def test_an_integer_too_long_for_python_is_red_not_a_crash(sql: str) -> None:
     """Python 3.11+ int() raises ValueError above 4300 digits; classify() catches only Red (argocd#384 review, F1)."""
-    red(sql)
+    pg_red(sql)
 
 
 @pytest.mark.parametrize(
@@ -478,12 +487,12 @@ def test_an_integer_too_long_for_python_is_red_not_a_crash(sql: str) -> None:
     ],
 )
 def test_an_operator_class_off_the_allowlist_or_out_of_shape_is_red(sql: str) -> None:
-    red(sql)
+    pg_red(sql)
 
 
 @pytest.mark.parametrize("method", ["btree", "gin", "gist", "hash", "bm25"])
 def test_vector_cosine_ops_on_a_method_other_than_hnsw_is_red(method: str) -> None:
-    assert "hnsw" in red(f"CREATE INDEX ix ON t USING {method} (e vector_cosine_ops)")
+    assert "hnsw" in pg_red(f"CREATE INDEX ix ON t USING {method} (e vector_cosine_ops)")
 
 
 @pytest.mark.parametrize(
@@ -505,7 +514,7 @@ def test_vector_cosine_ops_on_a_method_other_than_hnsw_is_red(method: str) -> No
     ],
 )
 def test_an_hnsw_operator_class_index_takes_only_bounded_integer_m_and_ef_construction(with_clause: str) -> None:
-    assert "hnsw storage parameter" in red(f"CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH ({with_clause})")
+    assert "hnsw storage parameter" in pg_red(f"CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH ({with_clause})")
 
 
 # ── text PostgreSQL splits otherwise (review of argocd#318) ─────────────────
@@ -996,3 +1005,119 @@ def test_a_timestamp_with_explicit_null_or_a_literal_default_is_green(sql: str) 
 def test_an_invalid_unicode_escape_is_non_literal_not_a_crash(escape: str) -> None:
     found = mc.classify(f'"CREATE TABLE t (a VARCHAR(8) DEFAULT \'{escape}\')".into()', module="iam-db", allowlist=())
     assert not found.admitted and "non-literal" in found.reason, found.reason
+
+
+# ── yaadgaar 1356: WITH narrowed per access method; shapes that pass E4 but fail at apply ───────────────────────────
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX memory_bm25_english ON memory USING bm25 (content) WITH (text_config = 'english')", id="memory-db-3"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 16, ef_construction = 64)", id="hnsw-no-opclass"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 2)", id="hnsw-m-min"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = off)", id="gin-off"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = TRUE, gin_pending_list_limit = 4096)", id="gin-both"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (gin_pending_list_limit = 64)", id="gin-limit-min"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (fillfactor = 10)", id="btree-fillfactor-min"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (fillfactor = 100, deduplicate_items = on)", id="btree-both"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (deduplicate_items = false)", id="btree-dedup-false"),
+        pytest.param("CREATE INDEX ix ON t USING hash (a) WITH (fillfactor = 75)", id="hash-fillfactor"),
+        pytest.param("CREATE INDEX ix ON t USING gist (a) WITH (FILLFACTOR = 90)", id="gist-fillfactor-upper"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (TEXT_CONFIG = 'simple')", id="bm25-upper-key"),
+    ],
+)
+def test_each_access_method_takes_its_own_bounded_storage_parameters(sql: str) -> None:
+    assert pg_green(sql) == "B"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (foo = 1)", id="hnsw-unknown-key"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 1)", id="hnsw-m-under"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 101)", id="hnsw-m-over"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (ef_construction = 1001)", id="hnsw-ef-over"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = '16')", id="hnsw-m-string"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (fillfactor = 70)", id="hnsw-fillfactor"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = 1)", id="gin-fastupdate-number"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = 'off')", id="gin-fastupdate-string"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (gin_pending_list_limit = 63)", id="gin-limit-under"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (gin_pending_list_limit = on)", id="gin-limit-bool"),
+        pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fillfactor = 70)", id="gin-fillfactor"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (fillfactor = 9)", id="btree-fillfactor-under"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (fillfactor = 101)", id="btree-fillfactor-over"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (fillfactor = 70.5)", id="btree-fillfactor-decimal"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (deduplicate_items = 'on')", id="btree-dedup-string"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (foo = 1)", id="btree-unknown-key"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (fillfactor = 70, fillfactor = 80)", id="btree-twice"),
+        pytest.param("CREATE INDEX ix ON t USING hash (a) WITH (deduplicate_items = on)", id="hash-dedup"),
+        pytest.param("CREATE INDEX ix ON t USING gist (a) WITH (buffering = on)", id="gist-buffering"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (k1 = 1.2)", id="bm25-k1"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (k1 = 1)", id="bm25-k1-integer"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = 'english', b = 1)", id="bm25-b"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = english)", id="bm25-config-word"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = 1)", id="bm25-config-number"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = 'pg_catalog.english')", id="bm25-config-qualified"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = 'eng lish')", id="bm25-config-space"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = '')", id="bm25-config-empty"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (\"text_config\" = 'english')", id="quoted-key"),
+    ],
+)
+def test_a_storage_parameter_outside_its_methods_list_or_bounds_is_red(sql: str) -> None:
+    assert "storage parameter" in pg_red(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX `ix` ON t USING btree (a)", id="index"),
+        pytest.param("CREATE INDEX ix ON `t` USING btree (a)", id="table"),
+        pytest.param("CREATE INDEX ix ON t USING btree (`a`)", id="column"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (`e` vector_cosine_ops)", id="opclass-column"),
+    ],
+)
+def test_a_backtick_identifier_in_the_postgresql_form_is_red(sql: str) -> None:
+    assert "backtick" in pg_red(sql)
+
+
+@pytest.mark.parametrize("module", ["iam-db", "task-db", "tag-db", "module-template-db"])
+def test_the_postgresql_index_form_on_a_mariadb_module_is_red(module: str) -> None:
+    assert "PostgreSQL" in red("CREATE INDEX ix ON t USING btree (a)", module=module)
+
+
+@pytest.mark.parametrize("module", ["memory-db", "wiki-db"])
+def test_the_postgresql_index_form_on_a_postgresql_module_is_green(module: str) -> None:
+    assert green("CREATE INDEX ix ON t USING btree (a)", module=module) == "B"
+
+
+def test_the_mariadb_index_form_on_a_mariadb_module_stays_green() -> None:
+    assert green("CREATE INDEX ix ON t (a) USING BTREE") == "B"
+
+
+@pytest.mark.parametrize(
+    ("sql", "attribute"),
+    [
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) COLLATE utf8mb4_bin", "COLLATE", id="collate"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) CHARACTER SET utf8mb4", "CHARACTER SET", id="charset"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) NOT NULL DEFAULT 0", "DEFAULT", id="not-null-default-0"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) DEFAULT '[1,2,3]'", "DEFAULT", id="default-vector-literal"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) NULL DEFAULT 1", "DEFAULT", id="null-default-1"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) DEFAULT TRUE", "DEFAULT", id="default-true"),
+    ],
+)
+def test_a_vector_column_attribute_postgresql_refuses_is_red(sql: str, attribute: str) -> None:
+    reason = pg_red(sql)
+    assert "VECTOR" in reason and attribute in reason, reason
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) DEFAULT NULL", id="default-null"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) NULL DEFAULT NULL", id="null-default-null"),
+        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) COMMENT 'x'", id="comment"),
+    ],
+)
+def test_a_vector_column_with_default_null_stays_green(sql: str) -> None:
+    assert pg_green(sql) == "C"
