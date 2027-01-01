@@ -51,7 +51,12 @@ One constructed case per arm:
   (ENGINE=InnoDB, CHARSET, COLLATE, COMMENT, each once); the lexer is ASCII (a
   Unicode space, a non-ASCII digit or letter outside a literal is red); a
   TIMESTAMP needs explicit NULL or a literal DEFAULT; a repeated column
-  attribute is red; an invalid `\\u{…}` escape is non-literal, not a crash.
+  attribute is red; an invalid `\\u{…}` escape is non-literal, not a crash;
+- yaadgaar 1527: each MariaDB-only shape (table options, backticks, the
+  MariaDB index form's prefix and trailing options, MariaDB column types and
+  attributes, INSERT IGNORE) is red on memory-db and wiki-db and stays green
+  on iam-db; an unknown bm25 text_config is red; wiki-db migration 4's
+  `COLLATE "C"` stays red (yaadgaar 1528).
 """
 
 from __future__ import annotations
@@ -1145,3 +1150,215 @@ def test_a_vector_column_attribute_postgresql_refuses_is_red(sql: str, attribute
 )
 def test_a_vector_column_with_default_null_stays_green(sql: str) -> None:
     assert pg_green(sql) == "C"
+
+
+# ── yaadgaar 1527: MariaDB-only shapes on a PostgreSQL module (POSTGRES_MODULES) ───────────────────────────────────
+# Each passes E4 on a MariaDB module and fails at apply on PostgreSQL (a syntax error at the module's migrate step).
+# Narrowing only (ADR-1898): the same statement stays green on iam-db.
+
+MARIADB_ONLY_SHAPES = [
+    # class A table options
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL) ENGINE=InnoDB", "ENGINE", id="a-engine"),
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL) DEFAULT CHARSET=utf8mb4", "CHARSET", id="a-default-charset"),
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL) CHARACTER SET utf8mb4", "CHARSET", id="a-character-set"),
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL) COLLATE utf8mb4_bin", "COLLATE", id="a-collate"),
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL) COMMENT = 'x'", "COMMENT", id="a-comment"),
+    # class A column-list words PostgreSQL has no meaning for
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL AUTO_INCREMENT, PRIMARY KEY (id))", "AUTO_INCREMENT", id="a-auto-increment"),
+    pytest.param("CREATE TABLE t (id BIGINT UNSIGNED NOT NULL)", "UNSIGNED", id="a-unsigned"),
+    pytest.param("CREATE TABLE t (id INT ZEROFILL NULL)", "ZEROFILL", id="a-zerofill"),
+    pytest.param("CREATE TABLE t (f TINYINT NULL)", "TINYINT", id="a-tinyint"),
+    pytest.param("CREATE TABLE t (b MEDIUMTEXT NULL)", "MEDIUMTEXT", id="a-mediumtext"),
+    pytest.param("CREATE TABLE t (at DATETIME NULL)", "DATETIME", id="a-datetime"),
+    pytest.param("CREATE TABLE t (x DOUBLE NULL)", "DOUBLE", id="a-double"),
+    pytest.param("CREATE TABLE t (x ENUM('a', 'b') NULL)", "ENUM", id="a-enum"),
+    pytest.param("CREATE TABLE t (x BLOB NULL)", "BLOB", id="a-blob"),
+    pytest.param("CREATE TABLE t (x YEAR NULL)", "YEAR", id="a-year"),
+    pytest.param("CREATE TABLE t (x VARBINARY(16) NULL)", "VARBINARY", id="a-varbinary"),
+    pytest.param("CREATE TABLE t (x TEXT CHARACTER SET utf8mb4 NULL)", "CHARACTER SET", id="a-column-character-set"),
+    pytest.param("CREATE TABLE t (x TEXT CHARSET utf8mb4 NULL)", "CHARACTER SET", id="a-column-charset"),
+    pytest.param("CREATE TABLE t (x TEXT COLLATE utf8mb4_bin NULL)", "COLLATE", id="a-column-collate"),
+    pytest.param("CREATE TABLE t (x TEXT NULL COMMENT 'x')", "COMMENT", id="a-column-comment"),
+    pytest.param("CREATE TABLE t (at TIMESTAMP NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP)", "ON UPDATE", id="a-on-update"),
+    pytest.param("CREATE TABLE t (a INT NULL, KEY ix (a))", "KEY", id="a-inline-key"),
+    pytest.param("CREATE TABLE t (a INT NULL, INDEX ix (a))", "INDEX", id="a-inline-index"),
+    pytest.param("CREATE TABLE t (a TEXT NULL, FULLTEXT ix (a))", "FULLTEXT", id="a-inline-fulltext"),
+    pytest.param("CREATE TABLE t (a INT NULL, UNIQUE KEY ux (a))", "UNIQUE KEY", id="a-unique-key"),
+    pytest.param("CREATE TABLE t (a INT NULL, CONSTRAINT ux UNIQUE INDEX (a))", "UNIQUE INDEX", id="a-unique-index"),
+    # backticks in classes A, C, D and the MariaDB index form
+    pytest.param("CREATE TABLE `t` (id BIGINT NOT NULL)", "backtick", id="a-backtick-table"),
+    pytest.param("CREATE TABLE t (`id` BIGINT NOT NULL)", "backtick", id="a-backtick-column"),
+    pytest.param("ALTER TABLE `t` ADD COLUMN a TEXT NULL", "backtick", id="c-backtick-table"),
+    pytest.param("ALTER TABLE t ADD COLUMN `a` TEXT NULL", "backtick", id="c-backtick-column"),
+    pytest.param("CREATE INDEX `ix` ON t (a)", "backtick", id="b-mariadb-backtick-index"),
+    pytest.param("CREATE INDEX ix ON `t` (a)", "backtick", id="b-mariadb-backtick-table"),
+    pytest.param("CREATE INDEX ix ON t (`a`)", "backtick", id="b-mariadb-backtick-column"),
+    # the MariaDB index form's trailing options and prefix
+    pytest.param("CREATE INDEX ix ON t (a) USING BTREE", "USING BTREE", id="b-using-btree"),
+    pytest.param("CREATE INDEX ix ON t (a) USING HASH", "USING HASH", id="b-using-hash"),
+    pytest.param("CREATE INDEX ix ON t (a) COMMENT 'x'", "COMMENT", id="b-comment"),
+    pytest.param("CREATE INDEX ix ON t (a(10))", "prefix", id="b-prefix"),
+    # ADD COLUMN attributes and types
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT NULL COMMENT 'x'", "COMMENT", id="c-comment"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT NULL AFTER b", "AFTER", id="c-after"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT NULL FIRST", "FIRST", id="c-first"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT UNSIGNED NULL", "UNSIGNED", id="c-unsigned"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT SIGNED NULL", "SIGNED", id="c-signed"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT ZEROFILL NULL", "ZEROFILL", id="c-zerofill"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT CHARACTER SET utf8mb4 NULL", "CHARACTER SET", id="c-character-set"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT CHARSET utf8mb4 NULL", "CHARACTER SET", id="c-charset"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TINYINT NULL", "TINYINT", id="c-tinyint"),
+    pytest.param("ALTER TABLE t ADD COLUMN a MEDIUMTEXT NULL", "MEDIUMTEXT", id="c-mediumtext"),
+    pytest.param("ALTER TABLE t ADD COLUMN a DATETIME NULL", "DATETIME", id="c-datetime"),
+    pytest.param("ALTER TABLE t ADD COLUMN a DOUBLE NULL", "DOUBLE", id="c-double"),
+    pytest.param("ALTER TABLE t ADD COLUMN a ENUM('x', 'y') NULL", "ENUM", id="c-enum"),
+    pytest.param("ALTER TABLE t ADD COLUMN a BLOB NULL", "BLOB", id="c-blob"),
+    pytest.param("ALTER TABLE t ADD COLUMN a VARCHAR('8') NULL", "type argument", id="c-string-type-argument"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT COLLATE c NULL", "COLLATE", id="c-collate-unquoted"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT COLLATE utf8mb4_bin NULL", "COLLATE", id="c-collate-mariadb"),
+]
+
+
+@pytest.mark.parametrize(("sql", "construct"), MARIADB_ONLY_SHAPES)
+def test_a_mariadb_only_shape_is_red_on_a_postgresql_module(sql: str, construct: str) -> None:
+    reason = pg_red(sql)
+    assert construct in reason and "PostgreSQL" in reason, reason
+    assert construct in red(sql, module="wiki-db")
+
+
+@pytest.mark.parametrize(
+    ("sql", "construct"),
+    [p for p in MARIADB_ONLY_SHAPES if p.id not in ("c-double", "c-string-type-argument", "c-blob", "c-enum", "a-on-update")]
+    + [pytest.param("ALTER TABLE t ADD COLUMN a DOUBLE NULL", "", id="c-double")],
+)
+def test_the_same_mariadb_shape_stays_green_on_a_mariadb_module(sql: str, construct: str) -> None:
+    assert green(sql, module="iam-db") in ("A", "B", "C")
+
+
+def test_a_backtick_in_a_seed_insert_is_red_on_a_postgresql_module() -> None:
+    entry = mc.SeedEntry(module="memory-db", table="t", columns=("a",), reason="r", adr="ADR-1099")
+    reason = red("INSERT INTO t (`a`) VALUES (1)", allowlist=(entry,), module="memory-db")
+    assert "backtick" in reason and "PostgreSQL" in reason, reason
+    iam = mc.SeedEntry(module="iam-db", table="t", columns=("a",), reason="r", adr="ADR-1099")
+    assert green("INSERT INTO t (`a`) VALUES (1)", allowlist=(iam,)) == "D"
+
+
+def test_insert_ignore_is_red_on_a_postgresql_module() -> None:
+    entry = mc.SeedEntry(module="memory-db", table="t", columns=("a",), reason="r", adr="ADR-1099")
+    reason = red("INSERT IGNORE INTO t (a) VALUES (1)", allowlist=(entry,), module="memory-db")
+    assert "IGNORE" in reason and "PostgreSQL" in reason, reason
+    assert green("INSERT INTO t (a) VALUES (1)", allowlist=(entry,), module="memory-db") == "D"
+
+
+@pytest.mark.parametrize("name", ["concurrently", "user", "order"])
+def test_a_postgresql_reserved_word_in_the_mariadb_index_form_is_red_on_a_postgresql_module(name: str) -> None:
+    for sql in (f"CREATE INDEX {name} ON t (a)", f"CREATE INDEX ix ON {name} (a)", f"CREATE INDEX ix ON t ({name})"):
+        assert "reserved word" in pg_red(sql), sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("CREATE INDEX ix ON t (a, b DESC)", id="b-mariadb-plain"),
+        pytest.param("CREATE TABLE t (id BIGINT NOT NULL, note TEXT NULL, PRIMARY KEY (id))", id="a-plain"),
+        pytest.param("CREATE TABLE IF NOT EXISTS t (at TIMESTAMP NULL, ok BOOLEAN NOT NULL DEFAULT FALSE)", id="a-if-not-exists"),
+        pytest.param("ALTER TABLE t ADD COLUMN IF NOT EXISTS a VARCHAR(64) NOT NULL DEFAULT 'x'", id="c-varchar-default"),
+        pytest.param("ALTER TABLE t ADD COLUMN a NUMERIC(10, 2) NULL, ADD COLUMN b SMALLINT NULL", id="c-two-columns"),
+        pytest.param("ALTER TABLE t ADD COLUMN a TIMESTAMP NULL", id="c-timestamp"),
+        pytest.param("ALTER TABLE t ADD COLUMN a JSON NULL", id="c-json"),
+        pytest.param(
+            "CREATE TABLE t (id BIGINT NOT NULL, d DOUBLE PRECISION NULL, s CHARACTER VARYING(8) NULL, comment TEXT NULL, "
+            "p BIGINT NULL REFERENCES q (id) ON DELETE SET NULL ON UPDATE CASCADE, PRIMARY KEY (id), UNIQUE (s), "
+            "FOREIGN KEY (p) REFERENCES q (id) ON UPDATE NO ACTION)",
+            id="a-postgresql-keywords",
+        ),
+    ],
+)
+def test_a_portable_shape_stays_green_on_a_postgresql_module(sql: str) -> None:
+    assert pg_green(sql) in ("A", "B", "C")
+
+
+@pytest.mark.parametrize("config", ["klingon", "English", "pg_catalog", "english_stem", "a" * 63])
+def test_an_unknown_bm25_text_config_is_red(config: str) -> None:
+    reason = pg_red(f"CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = '{config}')")
+    assert "text_config" in reason, reason
+
+
+@pytest.mark.parametrize("config", ["english", "simple", "german", "yiddish", "armenian"])
+def test_a_built_in_bm25_text_config_stays_green(config: str) -> None:
+    assert pg_green(f"CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = '{config}')") == "B"
+
+
+def test_wiki_db_migration_4s_double_quoted_collation_stays_red() -> None:
+    """yaadgaar 1528: E4 is not widened for `COLLATE "C"`; the verdict and its reason are unchanged."""
+    reason = red('CREATE TABLE wiki_page_chunk (search_text TEXT COLLATE "C" NOT NULL)', module="wiki-db")
+    assert "double-quoted" in reason, reason
+
+
+# Review of argocd#425 (yaadgaar 1527): SIGNED in class A, type arguments PostgreSQL refuses, and PostgreSQL reserved
+# words as names in classes A, C and D, on a PostgreSQL module.
+REVIEW_425_SHAPES = [
+    pytest.param("CREATE TABLE t (a INT SIGNED NULL)", "SIGNED", id="a-signed"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT(11) NULL", "type argument", id="c-int-display-width"),
+    pytest.param("ALTER TABLE t ADD COLUMN a BIGINT(20) NOT NULL DEFAULT 0", "type argument", id="c-bigint-display-width"),
+    pytest.param("CREATE TABLE t (a INT(11) NOT NULL)", "type argument", id="a-int-display-width"),
+    pytest.param("ALTER TABLE t ADD COLUMN a BOOLEAN(1) NULL", "type argument", id="c-boolean-argument"),
+    pytest.param("ALTER TABLE t ADD COLUMN a FLOAT(7, 2) NULL", "type argument", id="c-float-two-arguments"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT(100) NULL", "type argument", id="c-text-argument"),
+    pytest.param("ALTER TABLE t ADD COLUMN a VARCHAR(0) NULL", "type argument", id="c-varchar-zero"),
+    pytest.param("CREATE TABLE t (a VARCHAR(0) NULL)", "type argument", id="a-varchar-zero"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TIMESTAMP(7) NULL", "type argument", id="c-timestamp-seven"),
+    pytest.param("CREATE TABLE user (id BIGINT NOT NULL)", "reserved word", id="a-reserved-table"),
+    pytest.param("CREATE TABLE IF NOT EXISTS offset (id BIGINT NOT NULL)", "reserved word", id="a-reserved-table-if-not-exists"),
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL, offset INT NULL)", "reserved word", id="a-reserved-column"),
+    pytest.param("ALTER TABLE t ADD COLUMN user TEXT NULL", "reserved word", id="c-reserved-column"),
+    pytest.param("ALTER TABLE user ADD COLUMN a TEXT NULL", "reserved word", id="c-reserved-table"),
+    pytest.param("ALTER TABLE t ADD COLUMN IF NOT EXISTS end TEXT NULL", "reserved word", id="c-reserved-column-if-not-exists"),
+]
+
+
+@pytest.mark.parametrize(("sql", "construct"), REVIEW_425_SHAPES)
+def test_a_review_425_shape_is_red_on_a_postgresql_module(sql: str, construct: str) -> None:
+    reason = pg_red(sql)
+    assert construct in reason and "PostgreSQL" in reason, reason
+    assert construct in red(sql, module="wiki-db")
+
+
+@pytest.mark.parametrize(("sql", "construct"), [p for p in REVIEW_425_SHAPES if "zero" not in p.id and "seven" not in p.id])
+def test_a_review_425_shape_stays_green_on_a_mariadb_module(sql: str, construct: str) -> None:
+    assert green(sql, module="iam-db") in ("A", "C")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("INSERT INTO user (a) VALUES (1)", id="table"),
+        pytest.param("INSERT INTO t (offset) VALUES (1)", id="column"),
+    ],
+)
+def test_a_reserved_word_in_a_seed_insert_is_red_on_a_postgresql_module(sql: str) -> None:
+    entries = tuple(mc.SeedEntry(module="memory-db", table=t, columns=(c,), reason="r", adr="ADR-1099") for t, c in (("user", "a"), ("t", "offset")))
+    reason = red(sql, allowlist=entries, module="memory-db")
+    assert "reserved word" in reason, reason
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("ALTER TABLE t ADD COLUMN a VARCHAR(1) NULL, ADD COLUMN b CHAR(10485760) NULL", id="c-char-bounds"),
+        pytest.param("ALTER TABLE t ADD COLUMN a NUMERIC(10, 2) NULL, ADD COLUMN b DECIMAL(1000) NULL", id="c-numeric"),
+        pytest.param("ALTER TABLE t ADD COLUMN a FLOAT(53) NULL, ADD COLUMN b BIT(8) NULL", id="c-float-bit"),
+        pytest.param("ALTER TABLE t ADD COLUMN a TIMESTAMP(0) NULL, ADD COLUMN b TIME(6) NULL", id="c-precision"),
+        pytest.param("CREATE TABLE t (a VARCHAR(96) NOT NULL, b NUMERIC(12, 4) NULL, c TIMESTAMPTZ NOT NULL, d BYTEA NULL)", id="a-arguments"),
+        pytest.param("CREATE TABLE t (id BIGINT NOT NULL, name TEXT NULL, version BIGINT NULL, CONSTRAINT pk PRIMARY KEY (id))", id="a-names"),
+    ],
+)
+def test_a_postgresql_type_argument_and_name_stay_green(sql: str) -> None:
+    assert pg_green(sql) in ("A", "C")
+
+
+def test_a_collate_reason_does_not_claim_no_built_in_collation() -> None:
+    reason = pg_red("ALTER TABLE t ADD COLUMN a TEXT COLLATE pg_c_utf8 NULL")
+    assert "COLLATE" in reason and "no built-in" not in reason, reason
+    reason = pg_red("CREATE TABLE t (a TEXT COLLATE ucs_basic NULL)")
+    assert "COLLATE" in reason and "MariaDB only" not in reason, reason
