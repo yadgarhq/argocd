@@ -1189,6 +1189,7 @@ def test_a_workspace_of_in_repository_members_is_not_needs_human(extra: str) -> 
         '\n[workspace]\nmembers = [1]\n',
         '\n[workspace]\nmembers = ["."]\npatch = 1\n',
         '\n[workspace]\nmembers = [""]\n',
+        '\n[workspace]\nmembers = [".", "real"]\ndefault-members = ["real"]\n',
     ],
     ids=[
         "deps-yadgar-path",
@@ -1204,6 +1205,7 @@ def test_a_workspace_of_in_repository_members_is_not_needs_human(extra: str) -> 
         "member-not-a-string",
         "unknown-workspace-key",
         "member-empty",
+        "default-members-without-root",
     ],
 )
 def test_a_workspace_that_can_reach_outside_the_repository_stays_needs_human(extra: str) -> None:
@@ -1211,6 +1213,24 @@ def test_a_workspace_that_can_reach_outside_the_repository_stays_needs_human(ext
     new = with_cargo(tree("e3-old"), "v0.2.17", extra=extra)
     reasons = pb.boot_audit("gateway", old, new, RENDERED)
     assert any("[workspace]" in r for r in reasons), reasons
+
+
+@pytest.mark.parametrize("value", ["1", "[]", '"."'], ids=["integer", "array", "string"])
+def test_a_workspace_key_that_is_not_a_table_stays_needs_human(value: str) -> None:
+    """Review of argocd#422: a `workspace` that is no table is a reason, never an AttributeError."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = {**old, "Cargo.toml": f"workspace = {value}\n" + old["Cargo.toml"]}
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("[workspace]" in r and "not a table" in r for r in reasons), reasons
+
+
+def test_a_virtual_workspace_root_stays_needs_human() -> None:
+    """Review of argocd#422: with no root `[package]`, the built code sits in members whose sources E3 does not read."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = {**old, "Cargo.toml": old["Cargo.toml"].replace('[package]\nname = "yadgar-gateway"\n', "") + '\n[workspace]\nmembers = ["app"]\n'}
+    assert "[package]" not in new["Cargo.toml"]
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("[workspace]" in r and "[package]" in r for r in reasons), reasons
 
 
 def test_a_crate_move_to_another_repository_stays_needs_human() -> None:
