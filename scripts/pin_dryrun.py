@@ -98,9 +98,14 @@ WHAT `run` DOES, in order. Every refusal comes before any cluster read.
      2026-11-07, argocd#215: group bound, dotted-key aliases refused, value
      0..2147483647). An
      initContainer image is held to the same rule, as in `pin_bump.py`'s
-     classifier.
+     classifier. One more path is admitted (yaadgaar 1367): `spec.extensions`
+     of a CNPG `Database` whose head list is the base list with allowlisted
+     `ensure: present` entries appended (`pin_bump.extension_append_problem`).
+     The migration that needs the extension and the unchanged Cluster are
+     E1's to prove; an automatic head needs both E1 accept and this green.
   8. The live head diff: the fields where the head render differs from live,
-     steady objects only, held to the same image and rollout-tuning rule.
+     steady objects only, held to the same image, rollout-tuning and
+     Database extension-append rule.
   9. On a platform move only (car C10 part 2), the same over the five operator
      Applications, ALL OF THEM ONE JUDGMENT. Each is rendered from MAIN's file
      (the sha's differs only in `targetRevision`, step 1) at main's and at the
@@ -944,6 +949,21 @@ def live_image_problems(key: str, path: str, live_image, head_image, modules: di
     return problems
 
 
+def extension_append_admitted(old: dict, new: dict, path: str) -> bool:
+    """yaadgaar 1367: `path` is a CNPG Database's `spec.extensions` and `new`'s list is `old`'s with allowlisted
+    `ensure: present` entries appended (`pin_bump.extension_append_problem`, the shape E1 admits). The migration that
+    needs the extension and the unchanged Cluster are E1's to prove: an automatic head needs E1 accept too."""
+    pin_bump = _load("pin_bump")
+    if path != pin_bump.EXTENSIONS_PATH or not (pin_bump.is_cnpg_database(old) and pin_bump.is_cnpg_database(new)):
+        return False
+    return pin_bump.extension_append_problem(pin_bump.at_or_none(old, path), pin_bump.at_or_none(new, path))[1] is None
+
+
+def head_diff_admitted(live: dict, document: dict, path: str) -> bool:
+    """Step 8: a live head-diff path admitted beside the image and rollout-tuning rules (a Database extension append)."""
+    return extension_append_admitted(live, document, path)
+
+
 def render_problems(base: dict[str, dict], head: dict[str, dict]) -> list[str]:
     """Step 7: base render against head render, every object, hooks included."""
     problems: list[str] = []
@@ -953,7 +973,7 @@ def render_problems(base: dict[str, dict], head: dict[str, dict]) -> list[str]:
         if is_hook(old) != is_hook(new):
             problems.append(f"render diff: {key} hook status changed ({HOOK} {'added' if is_hook(new) else 'removed'} at head)")
         for path in render_paths(old, new):
-            if rollout_tuning(old, new, path):
+            if rollout_tuning(old, new, path) or extension_append_admitted(old, new, path):
                 continue
             # The key carries the kind, so `old` and `new` share it. This clause is
             # the only guard on a hook of a non-workload kind (hooks skip READS).
@@ -1349,6 +1369,7 @@ def dry_run(
             for path in paths
             if not _load("pin_bump").rollout_tuning(live[key], document, path)
             and not module_image_path(kind, path)
+            and not head_diff_admitted(live[key], document, path)
         ]
         image_paths = [p for p in paths if module_image_path(kind, p)]
         if image_paths and modules is None and not modules_error:

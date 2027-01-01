@@ -45,7 +45,14 @@ with a reason per failure:
   held to the same image rules below, so the image of no parent dependency,
   such as the starter corpus, stays NEEDS-HUMAN) or `spec.minReadySeconds` of an apps/v1 Deployment or StatefulSet
   (`ROLLOUT_FIELDS`, Max ruled 2026-11-07, argocd#215), unaliased by a dotted
-  literal key, as a whole number in 0..2147483647 or removed;
+  literal key, as a whole number in 0..2147483647 or removed; or, the one
+  non-workload change (yaadgaar 1367), a CloudNativePG `Database` whose only
+  changed field is `spec.extensions`, changed only by appending `{name,
+  ensure: present}` entries (optional string `version`) named on
+  `EXTENSION_ALLOWLIST` (`vector`), each needed by a migration E4 admits in
+  the same pin for the module the Database's `app.kubernetes.io/name` names,
+  with the Database's Cluster rendered and unchanged at both pins (ADR-1824
+  rule 1); an admitted append is listed as information;
 - each changed image keeps its repository, and the repository is
   `ghcr.io/yadgarhq/<module>`;
 - `<module>`'s version moved in the parent's `chart/Chart.yaml`, and the new
@@ -484,6 +491,100 @@ class Verdict:
     changed: list[dict] = field(default_factory=list)
     objects: int = 0
     helms: list[str] = field(default_factory=list)
+    # yaadgaar 1367: each admitted CNPG Database extension append, information only (as ADR-1780 lists crate moves).
+    extensions: list[str] = field(default_factory=list)
+
+
+# yaadgaar 1367: E1 and E2 admit ONE change to a CloudNativePG `Database`: entries appended to `spec.extensions`, each
+# `{name, ensure: present}` with an optional string `version`, the name on this allowlist. `pg_textsearch` is not on it:
+# it needs `shared_preload_libraries`, a Cluster change. E1 also needs an E4-admitted migration of the owning module
+# that needs the extension, and the Database's Cluster rendered and unchanged at both pins (ADR-1824 rule 1).
+CNPG_GROUP = "postgresql.cnpg.io"
+EXTENSION_ALLOWLIST = frozenset({"vector"})
+EXTENSION_ENTRY_KEYS = frozenset({"name", "ensure", "version"})
+EXTENSIONS_PATH = "spec.extensions"
+MODULE_LABEL = "app.kubernetes.io/name"
+
+
+def is_cnpg_database(document) -> bool:
+    return (
+        isinstance(document, dict)
+        and document.get("kind") == "Database"
+        and str(document.get("apiVersion", "")).split("/")[0] == CNPG_GROUP
+    )
+
+
+def extension_append_problem(old, new) -> tuple[list[str], str | None]:
+    """`(appended names, None)` when `new` is `old` with allowlisted `ensure: present` entries appended; else
+    `([], why not)`. Both are a Database's `spec.extensions` lists. Shared by E1 and E2 (`pin_dryrun`)."""
+    if not isinstance(old, list) or not isinstance(new, list):
+        return [], "spec.extensions is not a list at both sides"
+    if len(new) <= len(old) or new[: len(old)] != old:
+        return [], "spec.extensions changed other than by appending entries (an entry removed, reordered or changed)"
+    names = [entry.get("name") for entry in old if isinstance(entry, dict)]
+    appended = []
+    for entry in new[len(old) :]:
+        if not isinstance(entry, dict):
+            return [], f"spec.extensions entry {entry!r} is not a map"
+        if extra := sorted(map(str, entry.keys() - EXTENSION_ENTRY_KEYS)):
+            return [], f"spec.extensions entry {entry!r} carries {', '.join(extra)}; only name, ensure and version"
+        if entry.get("ensure") != "present":
+            return [], f"spec.extensions entry {entry!r} needs ensure: present"
+        if "version" in entry and (not isinstance(entry["version"], str) or not entry["version"]):
+            return [], f"spec.extensions entry {entry!r}: version must be a non-empty string"
+        name = entry.get("name")
+        if name not in EXTENSION_ALLOWLIST:
+            return [], f"spec.extensions entry {entry!r}: {name!r} is not on the extension allowlist ({', '.join(sorted(EXTENSION_ALLOWLIST))})"
+        if name in names:
+            return [], f"spec.extensions entry {name} given twice"
+        names.append(name)
+        appended.append(name)
+    return appended, None
+
+
+def extension_needs(migrations: dict) -> dict[str, set[str]]:
+    """`{module: the extensions its E4-admitted migrations need}` (yaadgaar 1367); only admitted migrations count."""
+    return {
+        module: {ext for record in result.get("admitted", []) for ext in record.get("extensions", [])}
+        for module, result in migrations.items()
+    }
+
+
+def database_extension_problems(key: str, old: dict, new: dict, base: dict, head: dict, needs) -> tuple[list[str], str | None]:
+    """E1 for a Database whose only changed path is `spec.extensions`: `(reasons, information line or None)`."""
+    appended, problem = extension_append_problem(at_or_none(old, EXTENSIONS_PATH), at_or_none(new, EXTENSIONS_PATH))
+    if problem:
+        return [f"{key}: field {EXTENSIONS_PATH} changed; {problem}"], None
+    reasons = []
+    labels = (new.get("metadata") or {}).get("labels") or {}
+    module = labels.get(MODULE_LABEL) if isinstance(labels, dict) else None
+    needed = (needs or {}).get(module, set()) if isinstance(module, str) else set()
+    if missing := [name for name in appended if name not in needed]:
+        reasons.append(
+            f"{key}: field {EXTENSIONS_PATH} appends {', '.join(missing)}, which no migration E4 admits in this pin for "
+            f"module {module or '<no ' + MODULE_LABEL + ' label>'} needs"
+        )
+    cluster = ((new.get("spec") or {}).get("cluster") or {}).get("name")
+    old_cluster = ((old.get("spec") or {}).get("cluster") or {}).get("name")
+    namespace = (new.get("metadata") or {}).get("namespace", "")
+    cluster_key = f"{CNPG_GROUP}/Cluster/{namespace}/{cluster}"
+    if not isinstance(cluster, str) or cluster != old_cluster or cluster_key not in base or cluster_key not in head:
+        reasons.append(f"{key}: field {EXTENSIONS_PATH} appends an entry, but its Cluster {cluster_key} is not rendered at both pins")
+    elif base[cluster_key] != head[cluster_key]:
+        reasons.append(
+            f"{key}: field {EXTENSIONS_PATH} appends an entry while its Cluster {cluster_key} changes; an image that can be "
+            "primary during the rollout could create the extension at another version (ADR-1824)"
+        )
+    if reasons:
+        return reasons, None
+    return [], f"{key}: spec.extensions appends {', '.join(appended)}, needed by {module} migration(s) E4 admits in this pin"
+
+
+def at_or_none(document, path: str):
+    try:
+        return at(document, path)
+    except (KeyError, IndexError, TypeError):
+        return None
 
 
 def objects_of(documents: list) -> dict[str, dict]:
@@ -538,8 +639,9 @@ def module_moves(old_modules: dict[str, str], new_modules: dict[str, str]) -> li
     return reasons
 
 
-def classify(renders: dict, old_modules: dict, new_modules: dict, digest_of) -> Verdict:
-    """E1. `renders` is `{helm version: (base documents, head documents)}`."""
+def classify(renders: dict, old_modules: dict, new_modules: dict, digest_of, *, needs: dict[str, set[str]] | None = None) -> Verdict:
+    """E1. `renders` is `{helm version: (base documents, head documents)}`. `needs` is E4's `extension_needs`; without
+    it a CNPG Database extension append is a reason (yaadgaar 1367)."""
     digests = gate("test_yadgar_application").digests
     helms = sorted(renders)
     reasons: list[str] = []
@@ -560,9 +662,16 @@ def classify(renders: dict, old_modules: dict, new_modules: dict, digest_of) -> 
     reasons += [f"object added: {key}" for key in sorted(head.keys() - base.keys())]
 
     changed: list[dict] = []
+    extensions: list[str] = []
     for key in sorted(base.keys() & head.keys()):
         old, new = base[key], head[key]
-        for path in field_paths(old, new):
+        paths = field_paths(old, new)
+        if paths == [EXTENSIONS_PATH] and is_cnpg_database(old) and is_cnpg_database(new):
+            problems, line = database_extension_problems(key, old, new, base, head, needs)
+            reasons += problems
+            extensions += [line] if line else []
+            continue
+        for path in paths:
             if rollout_tuning(old, new, path):
                 continue
             if not is_image_field(old.get("kind"), path):
@@ -573,7 +682,9 @@ def classify(renders: dict, old_modules: dict, new_modules: dict, digest_of) -> 
             if entry:
                 changed.append(entry)
 
-    return Verdict(accept=not reasons, reasons=reasons, changed=changed, objects=len(head), helms=helms)
+    return Verdict(
+        accept=not reasons, reasons=reasons, changed=changed, objects=len(head), helms=helms, extensions=extensions if not reasons else []
+    )
 
 
 def judge_image(key, path, old_image, new_image, old_modules, new_modules, digest_of) -> tuple[dict | None, list[str]]:
@@ -2426,6 +2537,8 @@ def migration_evidence(module: str, old_source: dict, new_source: dict, seeds: S
         verdict = classifier().classify(fields["sql"], module=module, allowlist=seeds.entries, allowlist_problem=seeds.problem)
         if verdict.admitted:
             record = {"version": version, "name": name, "checksum": verdict.checksum, "statement_class": verdict.statement_class}
+            if verdict.extensions:
+                record["extensions"] = list(verdict.extensions)
             if (entry := verdict.seed_entry) is not None:
                 record["seed"] = {"module": entry.module, "table": entry.table, "adr": entry.adr}
             admitted.append(record)
@@ -2624,8 +2737,9 @@ def check(repo: Path, target: str, net: Net, helms: dict[str, str], *, base_appl
         label: (render(base_text, pin, binary), render(application_text, target, binary))
         for label, binary in sorted(helms.items())
     }
-    verdict = classify(renders, old_modules, new_modules, net.ghcr_digest)
-    boot, migrations = audits(renders[verdict.helms[0]][1], old_modules, new_modules, net, seed_allowlist(repo))
+    # E4 before E1: E1 admits a CNPG Database extension append only for what E4-admitted migrations need (yaadgaar 1367).
+    boot, migrations = audits(renders[sorted(renders)[0]][1], old_modules, new_modules, net, seed_allowlist(repo))
+    verdict = classify(renders, old_modules, new_modules, net.ghcr_digest, needs=extension_needs(migrations))
     platform = None
     old_platform, new_platform = old_modules.get(PLATFORM), new_modules.get(PLATFORM)
     if old_platform and new_platform and old_platform != new_platform:
@@ -2642,6 +2756,7 @@ def check(repo: Path, target: str, net: Net, helms: dict[str, str], *, base_appl
         "helms": verdict.helms,
         "objects": verdict.objects,
         "changed": verdict.changed,
+        "extensions": verdict.extensions,
         "boot_audit": boot,
         "migrations": migrations,
         "platform": platform,
@@ -2838,6 +2953,12 @@ def pr_body(evidence: dict) -> str:
             f"`{c['module']}:{c['version']}`"
             for c in changed
         ],
+        *(
+            ["- **E1 CNPG Database extensions.** Admitted appends, information only (yaadgaar 1367):"]
+            + [f"  - {line}" for line in evidence["extensions"]]
+            if evidence.get("extensions")
+            else []
+        ),
         *audit_lines("E3 boot audit", evidence["boot_audit"], "No module moved."),
         *migration_lines(evidence["migrations"]),
         *platform_lines(platform),

@@ -1789,3 +1789,70 @@ def test_step_8_refuses_an_unmoved_repository_that_is_no_parent_dependency(repo:
     )
     assert result["result"] == "red"
     assert any("head diff image" in p and "no dependency of the parent" in p for p in result["problems"]), result["problems"]
+
+
+# ── yaadgaar 1367: an additive CNPG Database spec.extensions entry ──────────
+# E2 admits the SHAPE E1 admits (`pin_bump.extension_append_problem`), in the render diff and the live head diff.
+# Whether an E4-admitted migration needs the extension, and whether the Cluster is unchanged, is E1's: it has the
+# module sources and both renders on two helms, and an automatic head needs both E1 accept and E2 green.
+
+DATABASE = "postgresql.cnpg.io/Database/yadgar/memory-db-pg-memory"
+TEXTSEARCH = {"name": "pg_textsearch", "ensure": "present"}
+VECTOR = {"name": "vector", "ensure": "present"}
+
+
+def cnpg_database(extensions: list, kind: str = "Database", group: str = "postgresql.cnpg.io") -> dict:
+    return {
+        "apiVersion": f"{group}/v1",
+        "kind": kind,
+        "metadata": {"name": "memory-db-pg-memory", "namespace": "yadgar"},
+        "spec": {"cluster": {"name": "memory-db-pg"}, "name": "memory", "owner": "memory", "extensions": copy.deepcopy(extensions)},
+    }
+
+
+def test_an_appended_vector_entry_passes_the_render_diff() -> None:
+    base, head = {DATABASE: cnpg_database([TEXTSEARCH])}, {DATABASE: cnpg_database([TEXTSEARCH, VECTOR])}
+    assert pin_dryrun.render_problems(base, head) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ([TEXTSEARCH, VECTOR], [TEXTSEARCH]),
+        ([TEXTSEARCH, VECTOR], [VECTOR, TEXTSEARCH]),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "vector", "ensure": "absent"}]),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "pg_trgm", "ensure": "present"}]),
+        ([TEXTSEARCH], [TEXTSEARCH, {**VECTOR, "schema": "public"}]),
+    ],
+    ids=["removed", "reordered", "ensure-absent", "not-on-allowlist", "schema"],
+)
+def test_a_database_extensions_change_outside_the_append_rule_fails_the_render_diff(old: list, new: list) -> None:
+    problems = pin_dryrun.render_problems({DATABASE: cnpg_database(old)}, {DATABASE: cnpg_database(new)})
+    assert any(DATABASE in p and "spec.extensions" in p for p in problems), problems
+
+
+def test_an_extensions_append_on_another_kind_fails_the_render_diff() -> None:
+    key = "postgresql.cnpg.io/Pooler/yadgar/memory-db-pg-memory"
+    problems = pin_dryrun.render_problems(
+        {key: cnpg_database([TEXTSEARCH], kind="Pooler")}, {key: cnpg_database([TEXTSEARCH, VECTOR], kind="Pooler")}
+    )
+    assert any(key in p and "spec.extensions" in p for p in problems), problems
+
+
+def test_the_head_diff_admits_an_appended_entry_against_live() -> None:
+    live = {**cnpg_database([TEXTSEARCH]), "status": {"applied": True}}
+    assert pin_dryrun.head_diff_admitted(live, cnpg_database([TEXTSEARCH, VECTOR]), "spec.extensions")
+
+
+@pytest.mark.parametrize(
+    ("live", "head", "path"),
+    [
+        ([TEXTSEARCH, VECTOR], [TEXTSEARCH], "spec.extensions"),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "pg_trgm", "ensure": "present"}], "spec.extensions"),
+        ([TEXTSEARCH], [{"name": "pg_textsearch", "ensure": "absent"}], "spec.extensions[0].ensure"),
+        ([TEXTSEARCH], [TEXTSEARCH, VECTOR], "spec.owner"),
+    ],
+    ids=["removed", "not-on-allowlist", "entry-changed", "another-field"],
+)
+def test_the_head_diff_refuses_an_extensions_change_outside_the_rule(live: list, head: list, path: str) -> None:
+    assert not pin_dryrun.head_diff_admitted(cnpg_database(live), cnpg_database(head), path)

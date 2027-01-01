@@ -2161,3 +2161,229 @@ def test_a_top_level_site_that_changes_is_needs_human() -> None:
     old = {"src/a.rs": TOP_LEVEL.replace("{P}", "APP")}
     new = {"src/a.rs": TOP_LEVEL.replace("{P}", "KEY")}
     assert any("cannot resolve" in r for r in audit(old, new))
+
+
+# ── E1: an additive CNPG Database spec.extensions entry (yaadgaar 1367) ─────
+#
+# memory-db 0.6.0 (parent 0.78.0) appends `vector` to its Database's extensions because its migrations 4 and 5 need
+# pgvector. E1 admits that append only when the shape is an append of an allowlisted `ensure: present` entry, a
+# migration E4 admits in the same pin for the owning module needs the extension, and the Database's Cluster is
+# unchanged (ADR-1824 rule 1: the one image that can be primary creates it).
+
+CNPG_IMAGE = "ghcr.io/yadgarhq/cnpg-postgresql:17.12-202612251511@sha256:" + "4" * 64
+DATABASE_KEY = "postgresql.cnpg.io/Database//memory-db-pg-memory"
+MEMORY_NEEDS = {"memory-db": {"vector"}}
+
+
+def cnpg_database(extensions: list, group: str = "postgresql.cnpg.io") -> dict:
+    return {
+        "apiVersion": f"{group}/v1",
+        "kind": "Database",
+        "metadata": {"name": "memory-db-pg-memory", "labels": {"app.kubernetes.io/name": "memory-db"}},
+        "spec": {
+            "cluster": {"name": "memory-db-pg"},
+            "name": "memory",
+            "owner": "memory",
+            "databaseReclaimPolicy": "retain",
+            "extensions": copy.deepcopy(extensions),
+        },
+    }
+
+
+def cnpg_cluster(image: str = CNPG_IMAGE) -> dict:
+    return {
+        "apiVersion": "postgresql.cnpg.io/v1",
+        "kind": "Cluster",
+        "metadata": {"name": "memory-db-pg", "labels": {"app.kubernetes.io/name": "memory-db"}},
+        "spec": {"imageName": image, "instances": 1},
+    }
+
+
+TEXTSEARCH = {"name": "pg_textsearch", "ensure": "present"}
+VECTOR = {"name": "vector", "ensure": "present"}
+
+
+def database_renders(old_extensions: list, new_extensions: list, *, old_cluster=None, new_cluster=None, group: str = "postgresql.cnpg.io"):
+    base = [*render_at("0.12.10"), cnpg_cluster() if old_cluster is None else old_cluster, cnpg_database(old_extensions, group)]
+    head = [*render_at("0.12.11"), cnpg_cluster() if new_cluster is None else new_cluster, cnpg_database(new_extensions, group)]
+    return two_helms([d for d in base if d], [d for d in head if d])
+
+
+def classify_needs(renders: dict, needs):
+    return pb.classify(renders, OLD_MODULES, NEW_MODULES, digest_of, needs=needs)
+
+
+@pytest.mark.parametrize(
+    "new",
+    [[TEXTSEARCH, VECTOR], [TEXTSEARCH, {**VECTOR, "version": "0.8.1"}], [TEXTSEARCH, {"ensure": "present", "name": "vector"}]],
+    ids=["unversioned", "versioned", "key-order"],
+)
+def test_an_appended_vector_entry_needed_by_an_admitted_migration_is_green(new: list) -> None:
+    verdict = classify_needs(database_renders([TEXTSEARCH], new), MEMORY_NEEDS)
+    assert verdict.reasons == [], verdict.reasons
+    assert verdict.accept
+    assert any(DATABASE_KEY in line and "vector" in line for line in verdict.extensions), verdict.extensions
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "needs", "expected"),
+    [
+        ([TEXTSEARCH, VECTOR], [TEXTSEARCH], MEMORY_NEEDS, "spec.extensions"),
+        ([TEXTSEARCH, VECTOR], [VECTOR, TEXTSEARCH], MEMORY_NEEDS, "spec.extensions"),
+        ([TEXTSEARCH], [{"name": "pg_textsearch", "ensure": "absent"}, VECTOR], MEMORY_NEEDS, "spec.extensions"),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "vector", "ensure": "absent"}], MEMORY_NEEDS, "ensure"),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "vector"}], MEMORY_NEEDS, "ensure"),
+        ([TEXTSEARCH], [TEXTSEARCH, {**VECTOR, "schema": "public"}], MEMORY_NEEDS, "schema"),
+        ([TEXTSEARCH], [TEXTSEARCH, {**VECTOR, "version": 8}], MEMORY_NEEDS, "version"),
+        ([TEXTSEARCH], [TEXTSEARCH, {**VECTOR, "version": ""}], MEMORY_NEEDS, "version"),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "pg_trgm", "ensure": "present"}], MEMORY_NEEDS, "allowlist"),
+        ([VECTOR], [VECTOR, TEXTSEARCH], {"memory-db": {"vector", "pg_textsearch"}}, "allowlist"),
+        ([TEXTSEARCH, VECTOR], [TEXTSEARCH, VECTOR, VECTOR], MEMORY_NEEDS, "twice"),
+        ([TEXTSEARCH], [TEXTSEARCH, "vector"], MEMORY_NEEDS, "entry"),
+        ([TEXTSEARCH], [TEXTSEARCH, VECTOR], None, "migration"),
+        ([TEXTSEARCH], [TEXTSEARCH, VECTOR], {}, "migration"),
+        ([TEXTSEARCH], [TEXTSEARCH, VECTOR], {"memory-db": set()}, "migration"),
+        ([TEXTSEARCH], [TEXTSEARCH, VECTOR], {"iam-db": {"vector"}}, "migration"),
+    ],
+    ids=[
+        "removed",
+        "reordered",
+        "existing-entry-changed",
+        "ensure-absent",
+        "no-ensure",
+        "schema",
+        "version-not-a-string",
+        "version-empty",
+        "not-on-allowlist",
+        "pg-textsearch-not-on-allowlist",
+        "duplicate",
+        "entry-not-a-map",
+        "no-needs-given",
+        "no-migration-needs-it",
+        "module-needs-nothing",
+        "another-module-needs-it",
+    ],
+)
+def test_a_database_extensions_change_outside_the_append_rule_is_needs_human(old, new, needs, expected: str) -> None:
+    verdict = classify_needs(database_renders(old, new), needs)
+    assert not verdict.accept
+    assert any(DATABASE_KEY in r and expected in r for r in verdict.reasons), verdict.reasons
+    assert verdict.extensions == []
+
+
+def test_an_appended_entry_beside_a_cluster_image_move_is_needs_human() -> None:
+    """ADR-1824 rule 1: with the image moving, the old primary could create the extension at a stale version."""
+    moved = cnpg_cluster("ghcr.io/yadgarhq/cnpg-postgresql:17.13@sha256:" + "5" * 64)
+    verdict = classify_needs(database_renders([TEXTSEARCH], [TEXTSEARCH, VECTOR], new_cluster=moved), MEMORY_NEEDS)
+    assert not verdict.accept
+    assert any(DATABASE_KEY in r and "Cluster" in r for r in verdict.reasons), verdict.reasons
+
+
+@pytest.mark.parametrize("side", ["base", "head", "both"])
+def test_an_appended_entry_whose_cluster_is_not_rendered_is_needs_human(side: str) -> None:
+    gone = {}
+    renders = database_renders(
+        [TEXTSEARCH],
+        [TEXTSEARCH, VECTOR],
+        old_cluster=gone if side in ("base", "both") else None,
+        new_cluster=gone if side in ("head", "both") else None,
+    )
+    verdict = classify_needs(renders, MEMORY_NEEDS)
+    assert not verdict.accept
+    assert any(DATABASE_KEY in r and "Cluster" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_another_database_field_beside_the_append_is_needs_human() -> None:
+    renders = database_renders([TEXTSEARCH], [TEXTSEARCH, VECTOR])
+    for _, head in renders.values():
+        head[-1]["spec"]["owner"] = "postgres"
+    verdict = classify_needs(renders, MEMORY_NEEDS)
+    assert not verdict.accept
+    assert any(DATABASE_KEY in r and "spec.owner" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_database_without_the_module_label_is_needs_human() -> None:
+    renders = database_renders([TEXTSEARCH], [TEXTSEARCH, VECTOR])
+    for base, head in renders.values():
+        del base[-1]["metadata"]["labels"], head[-1]["metadata"]["labels"]
+    verdict = classify_needs(renders, MEMORY_NEEDS)
+    assert not verdict.accept
+    assert any(DATABASE_KEY in r for r in verdict.reasons), verdict.reasons
+
+
+def test_a_database_of_another_group_is_needs_human() -> None:
+    verdict = classify_needs(database_renders([TEXTSEARCH], [TEXTSEARCH, VECTOR], group="evil.io"), MEMORY_NEEDS)
+    assert not verdict.accept
+    assert any("evil.io/Database//memory-db-pg-memory" in r and "spec.extensions" in r for r in verdict.reasons), verdict.reasons
+
+
+def test_classify_without_needs_still_refuses_an_extension_append() -> None:
+    """A caller that passes no E4 result gets the old verdict: the append is a reason."""
+    verdict = pb.classify(database_renders([TEXTSEARCH], [TEXTSEARCH, VECTOR]), OLD_MODULES, NEW_MODULES, digest_of)
+    assert not verdict.accept
+
+
+MEMORY_DB_V0_6_0 = "e4-memory-db-v0.6.0"
+
+
+def test_the_real_memory_db_0_6_0_migrations_record_the_vector_extension() -> None:
+    """memory-db v0.5.1 (parent 0.77.0) carries the v0.4.0 `src/schema.rs` byte for byte; v0.6.0 (parent 0.78.0)
+    adds migrations 4 and 5 (`gh api repos/yadgarhq/memory-db/contents/src/schema.rs?ref=v0.6.0`)."""
+    found = pb.migration_evidence("memory-db", tree(MEMORY_DB_NEW), tree(MEMORY_DB_V0_6_0))
+    assert found["status"] == "green", found["reasons"]
+    assert [(m["version"], m.get("extensions")) for m in found["admitted"]] == [(4, ["vector"]), (5, ["vector"])]
+    assert "extensions" not in pb.migration_evidence("memory-db", tree(MEMORY_DB_OLD), tree(MEMORY_DB_NEW))["admitted"][0]
+
+
+def test_the_real_0_77_0_to_0_78_0_memory_db_extension_append_is_green() -> None:
+    """The argocd#385 hold: Database extensions [pg_textsearch] -> [pg_textsearch, vector], the Cluster unchanged
+    (memory-db v0.5.1 and v0.6.0 both run the 17.12 image), migrations 4 and 5 admitted by E4."""
+    migrations = {"memory-db": pb.migration_evidence("memory-db", tree(MEMORY_DB_NEW), tree(MEMORY_DB_V0_6_0))}
+    verdict = classify_needs(database_renders([TEXTSEARCH], [TEXTSEARCH, VECTOR]), pb.extension_needs(migrations))
+    assert verdict.accept, verdict.reasons
+
+
+def test_extension_needs_reads_admitted_migrations_only() -> None:
+    migrations = {
+        "memory-db": {"admitted": [{"version": 4, "extensions": ["vector"]}, {"version": 3}], "reasons": []},
+        "iam-db": {"admitted": [], "reasons": ["iam-db: migration 9 not admitted: x"]},
+    }
+    assert pb.extension_needs(migrations) == {"memory-db": {"vector"}, "iam-db": set()}
+
+
+def test_check_hands_e4_extension_needs_to_e1(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`check` runs E4 before E1 and passes the extensions admitted migrations need."""
+    (tmp_path / "applications").mkdir()
+    (tmp_path / pb.APPLICATION).write_bytes((REPOSITORY / pb.APPLICATION).read_bytes())
+
+    class FakeNet:
+        def chart_yaml(self, version: str) -> str:
+            return "dependencies: []\n"
+
+        def commits(self, old: str, new: str) -> list:
+            return []
+
+        def ghcr_digest(self, module: str, tag: str) -> str:
+            raise AssertionError("classify is stubbed")
+
+    seen = {}
+
+    def fake_classify(renders, old, new, digest, *, needs=None):
+        seen["needs"] = needs
+        return pb.Verdict(accept=True, helms=sorted(renders))
+
+    monkeypatch.setattr(pb, "render", lambda text, version, binary: [])
+    monkeypatch.setattr(pb, "classify", fake_classify)
+    monkeypatch.setattr(
+        pb, "audits", lambda head, old, new, net, seeds: ({}, {"memory-db": {"admitted": [{"extensions": ["vector"]}], "reasons": []}})
+    )
+    found = pb.check(tmp_path, "999.0.0", FakeNet(), {"v3.18.4": "/h3", "v4.3.0": "/h4"})
+    assert seen["needs"] == {"memory-db": {"vector"}}
+    assert found["extensions"] == []
+
+
+def test_the_body_lists_an_admitted_extension_as_information() -> None:
+    line = f"{DATABASE_KEY}: spec.extensions appends vector, needed by memory-db migration(s) E4 admits"
+    body = pb.pr_body({**evidence(), "extensions": [line]})
+    verification = body.split("## Verification\n", 1)[1].split("\n## ", 1)[0]
+    assert line in verification
