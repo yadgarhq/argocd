@@ -1139,15 +1139,98 @@ def test_an_unpinnable_shared_crate_spec_is_needs_human(spec: str) -> None:
     [
         '\n[patch."https://github.com/yadgarhq/lifecycle.git"]\nyadgar-lifecycle = { path = "../lifecycle" }\n',
         '\n[replace]\n"yadgar-lifecycle:0.2.0" = { path = "../lifecycle" }\n',
-        '\n[workspace]\nmembers = ["."]\n',
+        '\n[workspace]\nmembers = [".", "../lifecycle"]\n',
         '\n[[bin]]\nname = "x"\npath = "build/main.rs"\n',
     ],
-    ids=["patch", "replace", "workspace", "bin-outside-src"],
+    ids=["patch", "replace", "workspace-member-outside", "bin-outside-src"],
 )
 def test_a_cargo_override_or_layout_change_is_needs_human(extra: str) -> None:
     old = with_cargo(tree("e3-old"), "v0.2.17")
     new = with_cargo(tree("e3-old"), "v0.2.17", extra=extra)
     assert pb.boot_audit("gateway", old, new, RENDERED), "an override or layout change passed green"
+
+
+# yaadgaar 1141: tag's real root manifest (yadgarhq/tag Cargo.toml) is a workspace of `.` and its own
+# `contract` package. Members inside the repository redirect no crate, so such a workspace is no reason.
+TAG_WORKSPACE = '\n[workspace]\nmembers = [".", "contract"]\ndefault-members = [".", "contract"]\n'
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        TAG_WORKSPACE,
+        '\n[workspace]\nmembers = ["."]\n',
+        '\n[workspace]\nmembers = [".", "crates/contract"]\nexclude = ["fuzz"]\nresolver = "2"\n',
+        '\n[workspace]\nmembers = ["."]\n\n[workspace.package]\nedition = "2021"\n',
+        '\n[workspace]\nmembers = ["."]\n\n[workspace.lints.rust]\nunsafe_code = "forbid"\n',
+    ],
+    ids=["tag-real", "root-only", "nested-member-exclude-resolver", "workspace-package", "workspace-lints"],
+)
+def test_a_workspace_of_in_repository_members_is_not_needs_human(extra: str) -> None:
+    old = with_cargo(tree("e3-old"), "v0.2.17", extra=extra)
+    new = with_cargo(tree("e3-old"), "v0.2.18", extra=extra)
+    assert pb.boot_audit("gateway", old, new, RENDERED) == []
+    assert not any("[workspace]" in line for _, line, _ in pb.crate_findings("gateway", old, new))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        TAG_WORKSPACE + '\n[workspace.dependencies]\nyadgar-lifecycle = { path = "../lifecycle" }\n',
+        TAG_WORKSPACE + '\n[workspace.dependencies]\nlifecycle = { package = "yadgar-lifecycle", git = "https://github.com/other/l.git", tag = "v1" }\n',
+        TAG_WORKSPACE + '\n[workspace.dependencies]\nserde = "1"\n',
+        '\n[workspace]\nmembers = ["/srv/lifecycle"]\n',
+        '\n[workspace]\nmembers = [".", "contract/../../lifecycle"]\n',
+        '\n[workspace]\nmembers = [".", "crates/*"]\n',
+        '\n[workspace]\nmembers = [".", "C:\\\\lifecycle"]\n',
+        '\n[workspace]\nmembers = ["."]\ndefault-members = ["../lifecycle"]\n',
+        '\n[workspace]\nmembers = ["."]\nexclude = ["../lifecycle"]\n',
+        '\n[workspace]\nmembers = "."\n',
+        '\n[workspace]\nmembers = [1]\n',
+        '\n[workspace]\nmembers = ["."]\npatch = 1\n',
+        '\n[workspace]\nmembers = [""]\n',
+        '\n[workspace]\nmembers = [".", "real"]\ndefault-members = ["real"]\n',
+    ],
+    ids=[
+        "deps-yadgar-path",
+        "deps-yadgar-renamed",
+        "deps-third-party",
+        "member-absolute",
+        "member-dotdot-escape",
+        "member-glob",
+        "member-backslash",
+        "default-member-outside",
+        "exclude-outside",
+        "members-not-a-list",
+        "member-not-a-string",
+        "unknown-workspace-key",
+        "member-empty",
+        "default-members-without-root",
+    ],
+)
+def test_a_workspace_that_can_reach_outside_the_repository_stays_needs_human(extra: str) -> None:
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = with_cargo(tree("e3-old"), "v0.2.17", extra=extra)
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("[workspace]" in r for r in reasons), reasons
+
+
+@pytest.mark.parametrize("value", ["1", "[]", '"."'], ids=["integer", "array", "string"])
+def test_a_workspace_key_that_is_not_a_table_stays_needs_human(value: str) -> None:
+    """Review of argocd#422: a `workspace` that is no table is a reason, never an AttributeError."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = {**old, "Cargo.toml": f"workspace = {value}\n" + old["Cargo.toml"]}
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("[workspace]" in r and "not a table" in r for r in reasons), reasons
+
+
+def test_a_virtual_workspace_root_stays_needs_human() -> None:
+    """Review of argocd#422: with no root `[package]`, the built code sits in members whose sources E3 does not read."""
+    old = with_cargo(tree("e3-old"), "v0.2.17")
+    new = {**old, "Cargo.toml": old["Cargo.toml"].replace('[package]\nname = "yadgar-gateway"\n', "") + '\n[workspace]\nmembers = ["app"]\n'}
+    assert "[package]" not in new["Cargo.toml"]
+    reasons = pb.boot_audit("gateway", old, new, RENDERED)
+    assert any("[workspace]" in r and "[package]" in r for r in reasons), reasons
 
 
 def test_a_crate_move_to_another_repository_stays_needs_human() -> None:
