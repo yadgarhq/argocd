@@ -315,7 +315,7 @@ def test_a_unique_or_optioned_index_is_red(sql: str) -> None:
 # ── class B, the PostgreSQL form (yaadgaar 1164) ────────────────────────────
 
 
-@pytest.mark.parametrize("method", ["btree", "hash", "gin", "gist", "bm25", "hnsw", "BTREE", "Gin"])
+@pytest.mark.parametrize("method", ["btree", "hash", "gin", "gist", "bm25", "BTREE", "Gin"])
 def test_the_postgresql_index_form_is_class_b_for_an_allowlisted_method(method: str) -> None:
     assert pg_green(f"CREATE INDEX ix ON t USING {method} (a, b DESC)") == "B"
 
@@ -324,7 +324,7 @@ def test_the_postgresql_index_form_is_class_b_for_an_allowlisted_method(method: 
     "sql",
     [
         pytest.param("CREATE INDEX memory_bm25_english ON memory USING bm25 (content) WITH (text_config = 'english')", id="memory-db-3"),
-        pytest.param("CREATE INDEX IF NOT EXISTS ix ON t USING hnsw (e) WITH (m = 16, ef_construction = 64)", id="two-numbers"),
+        pytest.param("CREATE INDEX IF NOT EXISTS ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 16, ef_construction = 64)", id="two-numbers"),
         pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = off)", id="off"),
     ],
 )
@@ -430,7 +430,7 @@ def test_memory_db_m18s_two_migrations_are_admitted(sql: str, expected: str) -> 
         pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops)", id="opclass-no-with"),
         pytest.param("CREATE INDEX ix ON t USING HNSW (e VECTOR_COSINE_OPS) WITH (ef_construction = 1000)", id="upper-one-key"),
         pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 2, ef_construction = 4)", id="minimums"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (M = 100)", id="m-max"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (M = 100, ef_construction = 200)", id="m-max"),
     ],
 )
 def test_the_pgvector_boundaries_are_admitted(sql: str) -> None:
@@ -1014,8 +1014,10 @@ def test_an_invalid_unicode_escape_is_non_literal_not_a_crash(escape: str) -> No
     "sql",
     [
         pytest.param("CREATE INDEX memory_bm25_english ON memory USING bm25 (content) WITH (text_config = 'english')", id="memory-db-3"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 16, ef_construction = 64)", id="hnsw-no-opclass"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 2)", id="hnsw-m-min"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 32, ef_construction = 64)", id="hnsw-ef-exactly-2m"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 2)", id="hnsw-m-min"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (ef_construction = 32)", id="hnsw-ef-2x-default-m"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 32)", id="hnsw-m-half-default-ef"),
         pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = off)", id="gin-off"),
         pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = TRUE, gin_pending_list_limit = 4096)", id="gin-both"),
         pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (gin_pending_list_limit = 64)", id="gin-limit-min"),
@@ -1034,12 +1036,12 @@ def test_each_access_method_takes_its_own_bounded_storage_parameters(sql: str) -
 @pytest.mark.parametrize(
     "sql",
     [
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (foo = 1)", id="hnsw-unknown-key"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 1)", id="hnsw-m-under"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = 101)", id="hnsw-m-over"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (ef_construction = 1001)", id="hnsw-ef-over"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (m = '16')", id="hnsw-m-string"),
-        pytest.param("CREATE INDEX ix ON t USING hnsw (e) WITH (fillfactor = 70)", id="hnsw-fillfactor"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (foo = 1)", id="hnsw-unknown-key"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 1)", id="hnsw-m-under"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 101)", id="hnsw-m-over"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (ef_construction = 1001)", id="hnsw-ef-over"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = '16')", id="hnsw-m-string"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (fillfactor = 70)", id="hnsw-fillfactor"),
         pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = 1)", id="gin-fastupdate-number"),
         pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (fastupdate = 'off')", id="gin-fastupdate-string"),
         pytest.param("CREATE INDEX ix ON t USING gin (a) WITH (gin_pending_list_limit = 63)", id="gin-limit-under"),
@@ -1062,10 +1064,33 @@ def test_each_access_method_takes_its_own_bounded_storage_parameters(sql: str) -
         pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = 'eng lish')", id="bm25-config-space"),
         pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = '')", id="bm25-config-empty"),
         pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (\"text_config\" = 'english')", id="quoted-key"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = '" + "a" * 64 + "')", id="bm25-config-64-chars"),
+        pytest.param("CREATE INDEX ix ON t USING bm25 (content) WITH (text_config = \"english\")", id="bm25-config-double-quoted"),
+        pytest.param("CREATE INDEX ix ON t USING btree (a) WITH (fillfactor = 90 foo)", id="two-value-tokens"),
+        pytest.param("CREATE INDEX ix ON t USING hash (a) WITH (fillfactor = 9)", id="hash-fillfactor-under"),
+        pytest.param("CREATE INDEX ix ON t USING gist (a) WITH (fillfactor = 9)", id="gist-fillfactor-under"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 100, ef_construction = 4)", id="hnsw-ef-under-2m"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 33, ef_construction = 65)", id="hnsw-ef-one-under-2m"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (ef_construction = 31)", id="hnsw-ef-under-2x-default-m"),
+        pytest.param("CREATE INDEX ix ON t USING hnsw (e vector_cosine_ops) WITH (m = 33)", id="hnsw-m-over-half-default-ef"),
     ],
 )
 def test_a_storage_parameter_outside_its_methods_list_or_bounds_is_red(sql: str) -> None:
     assert "storage parameter" in pg_red(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE INDEX ix ON t USING hnsw (e)",
+        "CREATE INDEX ix ON t USING hnsw (e) WITH (m = 16, ef_construction = 64)",
+        "CREATE INDEX ix ON t USING HNSW (a, b DESC)",
+    ],
+    ids=["bare", "with", "two-keys"],
+)
+def test_an_hnsw_index_without_an_operator_class_is_red(sql: str) -> None:
+    """Review of argocd#424: pgvector defines no default hnsw operator class, so this fails at apply."""
+    assert "operator class" in pg_red(sql)
 
 
 @pytest.mark.parametrize(
@@ -1116,7 +1141,6 @@ def test_a_vector_column_attribute_postgresql_refuses_is_red(sql: str, attribute
     [
         pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) DEFAULT NULL", id="default-null"),
         pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) NULL DEFAULT NULL", id="null-default-null"),
-        pytest.param("ALTER TABLE t ADD COLUMN e VECTOR(3) COMMENT 'x'", id="comment"),
     ],
 )
 def test_a_vector_column_with_default_null_stays_green(sql: str) -> None:

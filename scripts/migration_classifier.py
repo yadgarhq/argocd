@@ -35,16 +35,18 @@ red anywhere in the statement. Only `WITH (name = value, …)` may follow, each
 name once, held to its method's list (`INDEX_PARAMETERS`, yaadgaar 1356):
 btree fillfactor 10..100 and deduplicate_items; hash and gist fillfactor
 10..100; gin fastupdate and gin_pending_list_limit (64 up); hnsw m 2..100 and
-ef_construction 4..1000; bm25 text_config, a single-quoted unqualified name.
+ef_construction 4..1000, ef_construction at least 2 * m (defaults 16 and 64);
+bm25 text_config, a single-quoted unqualified name.
 A boolean is an unquoted ON, OFF, TRUE or FALSE, an integer an unsigned one.
 INCLUDE, WHERE, TABLESPACE and anything else are red.
 
 One operator-class shape is admitted (yaadgaar 1172, memory-db M18, ADR-1832):
-`USING hnsw (column <opclass>)` with ONE key part, the opclass an unquoted,
+`USING hnsw (column <opclass>)` with ONE key part (hnsw without one is red:
+pgvector has no default hnsw opclass), the opclass an unquoted,
 unqualified word from `HNSW_OPCLASSES` (vector_cosine_ops only), no ASC, DESC
-or opclass parameters after it. Its WITH clause is hnsw's, as without an
-opclass: only `m` (2..100) and `ef_construction` (4..1000), each once, each an
-unsigned integer, the bounds pgvector's own (`src/hnsw.h`). Any other operator
+or opclass parameters after it. Its WITH clause takes only `m` (2..100) and
+`ef_construction` (4..1000), each once, each an unsigned integer, the bounds
+pgvector's own (`src/hnsw.h`), with ef_construction at least 2 * m. Any other operator
 class, an operator class on another method and any other WITH key are red.
 
 TEXT POSTGRESQL SPLITS OTHERWISE is red in every class, for every module
@@ -558,6 +560,9 @@ def _create_index(cursor: Cursor, module: str) -> str:
 HNSW_OPCLASSES = ("VECTOR_COSINE_OPS",)
 # pgvector `src/hnsw.h`: HNSW_MIN_M / HNSW_MAX_M and HNSW_MIN_EF_CONSTRUCTION / HNSW_MAX_EF_CONSTRUCTION.
 HNSW_PARAMETERS = {"m": (2, 100), "ef_construction": (4, 1000)}
+# pgvector `src/hnsw.h` HNSW_DEFAULT_M / HNSW_DEFAULT_EF_CONSTRUCTION. `src/hnswbuild.c` refuses a build whose
+# ef_construction is under 2 * m, each side its default when the WITH clause leaves it out (review of argocd#424).
+HNSW_DEFAULTS = {"m": 16, "ef_construction": 64}
 
 # The modules whose store is PostgreSQL (CloudNativePG `Cluster`, ADR-1638): only these may use the PostgreSQL index
 # form (yaadgaar 1356). Every other -db module runs MariaDB, which refuses `ON t USING <method> (…)` at apply. A new
@@ -588,6 +593,7 @@ def _storage_parameters(cursor: Cursor, method: Token) -> None:
         return
     label, allowed = method.value.lower(), INDEX_PARAMETERS[method.value]
     seen: set[str] = set()
+    values: dict[str, int] = {}
     for part in _split_commas(cursor.group()):
         parameter = Cursor(part)
         key = parameter.peek()
@@ -612,9 +618,14 @@ def _storage_parameters(cursor: Cursor, method: Token) -> None:
             number = _unsigned_integer(value)
             if number is None or not low <= number <= high:
                 raise Red(f"{label} storage parameter {name} takes an unsigned integer from {low} to {high}")
+            values[name] = number
         parameter.take()
         if not parameter.done():
             raise Red(f"{label} storage parameter {name} takes one value")
+    if method.is_word("HNSW"):
+        m, ef = ({**HNSW_DEFAULTS, **values}[key] for key in ("m", "ef_construction"))
+        if ef < 2 * m:
+            raise Red(f"hnsw storage parameter ef_construction {ef} is under 2 * m ({m}); pgvector refuses the build")
 
 
 def _unsigned_integer(token: Token | None) -> int | None:
@@ -671,6 +682,9 @@ def _postgres_index(cursor: Cursor) -> str:
     key_parts = _split_commas(cursor.group())
     if any(_has_opclass(part) for part in key_parts):
         return _hnsw_opclass_index(cursor, key_parts, method)
+    if method.is_word("HNSW"):
+        # Review of argocd#424: pgvector defines no default hnsw operator class, so this fails at apply.
+        raise Red("an hnsw index needs an operator class (pgvector has no default one for hnsw)")
     for part in key_parts:
         column = Cursor(part)
         _not_reserved(column.peek(), "column")
