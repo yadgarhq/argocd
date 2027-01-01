@@ -1789,3 +1789,115 @@ def test_step_8_refuses_an_unmoved_repository_that_is_no_parent_dependency(repo:
     )
     assert result["result"] == "red"
     assert any("head diff image" in p and "no dependency of the parent" in p for p in result["problems"]), result["problems"]
+
+
+# ── yaadgaar 1367: an additive CNPG Database spec.extensions entry ──────────
+# E2 admits the SHAPE E1 admits (`pin_bump.extension_append_problem`), in the render diff and the live head diff.
+# Whether an E4-admitted migration needs the extension, and whether the Cluster is unchanged, is E1's: it has the
+# module sources and both renders on two helms, and an automatic head needs both E1 accept and E2 green.
+
+DATABASE = "postgresql.cnpg.io/Database/yadgar/memory-db-pg-memory"
+TEXTSEARCH = {"name": "pg_textsearch", "ensure": "present"}
+VECTOR = {"name": "vector", "ensure": "present"}
+
+
+def cnpg_database(extensions: list, kind: str = "Database", group: str = "postgresql.cnpg.io") -> dict:
+    return {
+        "apiVersion": f"{group}/v1",
+        "kind": kind,
+        "metadata": {"name": "memory-db-pg-memory", "namespace": "yadgar"},
+        "spec": {"cluster": {"name": "memory-db-pg"}, "name": "memory", "owner": "memory", "extensions": copy.deepcopy(extensions)},
+    }
+
+
+def test_an_appended_vector_entry_passes_the_render_diff() -> None:
+    base, head = {DATABASE: cnpg_database([TEXTSEARCH])}, {DATABASE: cnpg_database([TEXTSEARCH, VECTOR])}
+    assert pin_dryrun.render_problems(base, head) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ([TEXTSEARCH, VECTOR], [TEXTSEARCH]),
+        ([TEXTSEARCH, VECTOR], [VECTOR, TEXTSEARCH]),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "vector", "ensure": "absent"}]),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "pg_trgm", "ensure": "present"}]),
+        ([TEXTSEARCH], [TEXTSEARCH, {**VECTOR, "schema": "public"}]),
+    ],
+    ids=["removed", "reordered", "ensure-absent", "not-on-allowlist", "schema"],
+)
+def test_a_database_extensions_change_outside_the_append_rule_fails_the_render_diff(old: list, new: list) -> None:
+    problems = pin_dryrun.render_problems({DATABASE: cnpg_database(old)}, {DATABASE: cnpg_database(new)})
+    assert any(DATABASE in p and "spec.extensions" in p for p in problems), problems
+
+
+def test_an_extensions_append_on_another_kind_fails_the_render_diff() -> None:
+    key = "postgresql.cnpg.io/Pooler/yadgar/memory-db-pg-memory"
+    problems = pin_dryrun.render_problems(
+        {key: cnpg_database([TEXTSEARCH], kind="Pooler")}, {key: cnpg_database([TEXTSEARCH, VECTOR], kind="Pooler")}
+    )
+    assert any(key in p and "spec.extensions" in p for p in problems), problems
+
+
+def test_the_head_diff_admits_an_appended_entry_against_live() -> None:
+    live = {**cnpg_database([TEXTSEARCH]), "status": {"applied": True}}
+    assert pin_dryrun.head_diff_admitted(live, cnpg_database([TEXTSEARCH, VECTOR]), "spec.extensions")
+
+
+@pytest.mark.parametrize(
+    ("live", "head", "path"),
+    [
+        ([TEXTSEARCH, VECTOR], [TEXTSEARCH], "spec.extensions"),
+        ([TEXTSEARCH], [TEXTSEARCH, {"name": "pg_trgm", "ensure": "present"}], "spec.extensions"),
+        ([TEXTSEARCH], [{"name": "pg_textsearch", "ensure": "absent"}], "spec.extensions[0].ensure"),
+        ([TEXTSEARCH], [TEXTSEARCH, VECTOR], "spec.owner"),
+    ],
+    ids=["removed", "not-on-allowlist", "entry-changed", "another-field"],
+)
+def test_the_head_diff_refuses_an_extensions_change_outside_the_rule(live: list, head: list, path: str) -> None:
+    assert not pin_dryrun.head_diff_admitted(cnpg_database(live), cnpg_database(head), path)
+
+
+def rendered_database(extensions: list) -> dict:
+    """As the memory-db chart renders it: no namespace (Argo CD places it in `yadgar`)."""
+    document = cnpg_database(extensions)
+    del document["metadata"]["namespace"]
+    return document
+
+
+def live_with_database(extensions: list) -> dict:
+    live = live_objects()
+    document = cnpg_database(extensions)
+    document["metadata"]["annotations"] = {pin_dryrun.TRACKING_ID: "yadgar:postgresql.cnpg.io/Database:yadgar/memory-db-pg-memory"}
+    document["status"] = {"applied": True}
+    live["databases.postgresql.cnpg.io -n yadgar"] = {"apiVersion": "v1", "kind": "List", "items": [document]}
+    return live
+
+
+@pytest.mark.parametrize(
+    ("head_extensions", "green"),
+    [([TEXTSEARCH, VECTOR], True), ([TEXTSEARCH, {"name": "pg_trgm", "ensure": "present"}], False), ([], False)],
+    ids=["vector-appended", "unlisted-appended", "emptied"],
+)
+def test_the_dry_run_judges_a_database_extension_append_in_both_diffs(repo: Path, head_extensions: list, green: bool) -> None:
+    """Review of argocd#423: step 7 and step 8 wired end to end, live = base, the head appends."""
+    base = [*base_documents(), rendered_database([TEXTSEARCH])]
+    head = [*head_documents(), rendered_database(head_extensions)]
+    sha = pin_branch(repo, table_docs=head)
+    result = run(repo, sha, kubectl=Kubectl(live_with_database([TEXTSEARCH])), render=Render({PIN: base, TARGET: head}))
+    database = "postgresql.cnpg.io/Database//memory-db-pg-memory"
+    if green:
+        assert result["result"] == "green", result["problems"]
+        assert {"key": database, "paths": ["spec.extensions"]} in result["objects"], result["objects"]
+    else:
+        assert result["result"] == "red"
+        assert any(f"render diff outside the image rule: {database}" in p for p in result["problems"]), result["problems"]
+        assert any(f"head diff outside the image rule: {database}" in p for p in result["problems"]), result["problems"]
+
+
+def test_a_dotted_key_beside_the_extensions_append_fails_the_render_diff() -> None:
+    """Review of argocd#423: a literal `spec.extensions` key must not ride beside a real append."""
+    base, head = cnpg_database([TEXTSEARCH]), cnpg_database([TEXTSEARCH, VECTOR])
+    base["spec.extensions"], head["spec.extensions"] = [], [{"anything": 1}]
+    problems = pin_dryrun.render_problems({DATABASE: base}, {DATABASE: head})
+    assert any(DATABASE in p and "spec.extensions" in p for p in problems), problems

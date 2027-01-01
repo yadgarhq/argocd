@@ -138,6 +138,9 @@ class MigrationVerdict:
     statement_class: str | None
     reason: str | None
     seed_entry: SeedEntry | None = None
+    # yaadgaar 1367: the PostgreSQL extensions the admitted statement needs (`vector` for a VECTOR(n) column or an
+    # hnsw vector opclass), sorted; empty when red. `pin_bump` E1 admits a CNPG Database extension append only for these.
+    extensions: tuple[str, ...] = ()
 
     @property
     def admitted(self) -> bool:
@@ -326,6 +329,7 @@ def statements(sql: str) -> list[list[Token]]:
 class Cursor:
     def __init__(self, items: list[Token]) -> None:
         self.items, self.at = items, 0
+        self.extensions: set[str] = set()  # the PostgreSQL extensions the statement read so far needs (yaadgaar 1367)
 
     def peek(self, offset: int = 0) -> Token | None:
         index = self.at + offset
@@ -578,6 +582,7 @@ def _hnsw_opclass_index(cursor: Cursor, key_parts: list[list[Token]], method: To
         raise Red(f"operator class {shown_opclass} is not admitted (only an unquoted {', '.join(o.lower() for o in HNSW_OPCLASSES)})")
     if not column.done():
         raise Red("an operator class takes nothing after it in the PostgreSQL form (no qualifier, parameters, ASC or DESC)")
+    cursor.extensions.add("vector")
     if cursor.accept("WITH"):
         seen: set[str] = set()
         for part in _split_commas(cursor.group()):
@@ -669,7 +674,7 @@ def _vector_dimensions(cursor: Cursor, column: str) -> None:
         raise Red(why)
 
 
-def _add_column(spec: list[Token]) -> None:
+def _add_column(spec: list[Token], extensions: set[str]) -> None:
     cursor = Cursor(spec)
     if not cursor.accept("ADD", "COLUMN"):
         head = " ".join(t.value for t in spec[: 2 if spec and spec[0].is_word("ADD") else 1]) or "an empty clause"
@@ -681,6 +686,7 @@ def _add_column(spec: list[Token]) -> None:
     kind = cursor.take()
     if kind.is_word("VECTOR"):
         _vector_dimensions(cursor, column)
+        extensions.add("vector")
     elif kind.kind != "word" or kind.value not in COLUMN_TYPES:
         raise Red(f"column {column}: type {kind.value} is not an admitted column type")
     elif cursor.peek() == Token("punct", "("):
@@ -740,7 +746,7 @@ def _add_column(spec: list[Token]) -> None:
 def _alter_table(cursor: Cursor) -> str:
     cursor.name("table")
     for spec in _split_commas(cursor.items[cursor.at :]):
-        _add_column(spec)
+        _add_column(spec, cursor.extensions)
     cursor.at = len(cursor.items)
     return "C"
 
@@ -817,8 +823,8 @@ def classify_statement(
 
 def _classify_statement(
     items: list[Token], *, module: str, allowlist: Sequence[SeedEntry], allowlist_problem: str | None
-) -> tuple[str, SeedEntry | None]:
-    """`(class, the admitting seed entry for class D else None)`; raises `Red` with the reason otherwise."""
+) -> tuple[str, SeedEntry | None, tuple[str, ...]]:
+    """`(class, the admitting seed entry for class D else None, the extensions it needs)`; raises `Red` otherwise."""
     entry = None
     if not items:
         raise Red("unparseable: an empty statement")
@@ -838,7 +844,7 @@ def _classify_statement(
         raise Red(f"{items[0].value} is not an admitted statement (ADR-1099 classes A-D)")
     if not cursor.done():
         raise Red(f"unparseable: unexpected {cursor.take().value}")
-    return found, entry
+    return found, entry, tuple(sorted(cursor.extensions))
 
 
 def shown(text: str) -> str:
@@ -873,12 +879,13 @@ def classify(
         return red(str(error))
     if len(pieces) == 1 and not pieces[0]:
         return red("unparseable: no statement")
-    judged, entries = [], []
+    judged, entries, needs = [], [], []
     for piece in pieces:
         try:
-            c, entry = _classify_statement(piece, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem)
+            c, entry, needed = _classify_statement(piece, module=module, allowlist=allowlist, allowlist_problem=allowlist_problem)
             judged.append(StatementVerdict(text=_text(piece), statement_class=c, reason=CLASSES[c]))
             entries.append(entry)
+            needs.append(needed)
         except Red as error:
             judged.append(StatementVerdict(text=_text(piece), statement_class=None, reason=shown(str(error))))
     found = tuple(judged)
@@ -888,5 +895,11 @@ def classify(
     if only.statement_class is None:  # `only.reason` is `shown(str(error))` above: shown once (yaadgaar 512 item 2)
         return red(only.reason, found, already_shown=True)
     return MigrationVerdict(
-        sql=sql, checksum=checksum, statements=found, statement_class=only.statement_class, reason=None, seed_entry=entries[0]
+        sql=sql,
+        checksum=checksum,
+        statements=found,
+        statement_class=only.statement_class,
+        reason=None,
+        seed_entry=entries[0],
+        extensions=needs[0],
     )
