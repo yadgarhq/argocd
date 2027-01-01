@@ -65,7 +65,7 @@ from test_no_two_owners import REPOSITORY, parent_render, strict_load, tuples_of
 APPLICATION = REPOSITORY / "applications" / "yadgar.yaml"
 TABLE = Path(__file__).resolve().parent / "yadgar_render.sha256"
 EXAMPLE_URL = "https://raw.githubusercontent.com/yadgarhq/chart/v{revision}/example/application.yaml"
-EXPECTED_OBJECTS = 191  # 192 -> 191, config 0.2.13 drops ConfigMap/audit (config#87)
+EXPECTED_OBJECTS = 215  # 191 -> 215, parent 0.102.25 adds queue-db, queue and write (queue P7, yaadgaar #1543)
 
 # The two paths E3 excepts, and nothing else.
 EXCEPTED = (("spec", "syncPolicy"), ("spec", "source", "helm", "valuesObject"))
@@ -287,6 +287,12 @@ CLIENT_LEAVES = {
     # `heat-caller`, `platform` 0.3.4) on both of its hops, to `memory` and to
     # `heat-db`. Both admit only `heat-caller` on heat's verbs (ADR-1834).
     "heat": "heat-client-tls",
+    # queue P7 (yaadgaar #1543 step 1; platform 0.4.12): `queue` presents
+    # `queue-client-tls` (CN `queue-caller`) to `queue-db`; `write` presents
+    # `write-client-tls` (CN `write-caller`) to `queue` and its sinks. `memory`
+    # presents its own leaf to `queue` (above).
+    "queue": "queue-client-tls",
+    "write": "write-client-tls",
 }
 
 
@@ -322,6 +328,7 @@ def test_every_issued_client_leaf_is_mounted_by_its_caller() -> None:
 SERVERS = (
     "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory", "memory-db",
     "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "heat", "heat-db",
+    "queue-db", "queue", "write",
 )
 CLIENT_CA_ENV = "LISTEN_TLS_CLIENT_CA_FILE"
 CLIENT_CA_ITEMS = [{"key": "ca.crt", "path": "ca.crt"}]
@@ -374,6 +381,11 @@ EXPECTED_CLIENT_AUTH = {server: "off" for server in SERVERS} | {
     # `heat` serves gRPC health only and no verb; `required` refuses any caller.
     "heat-db": "required",
     "heat": "required",
+    # queue P7 (yaadgaar #1543 step 1): new servers with no running caller, born
+    # `required` in the sync that first deploys them (the memory pair's reason).
+    "queue-db": "required",
+    "queue": "required",
+    "write": "required",
 }
 
 
@@ -495,7 +507,8 @@ CLIENT_HOPS = {
     "task": ("TASK_DB",),
     "project": ("PROJECT_DB",),
     "tag": ("TAG_DB",),
-    "memory": ("MEMORY_DB", "TAG"),
+    # queue P7 (#1543 step 1): `memory` also dials `queue` (EnqueueWrite).
+    "memory": ("MEMORY_DB", "TAG", "QUEUE"),
     # audit P7: `audit` dials its `-db` and the broker (the broker's third client).
     "audit": ("AUDIT_DB", "NATS"),
     # agent-prompt and block P7 (#822 step 6): each dials its `-db` alone.
@@ -504,6 +517,10 @@ CLIENT_HOPS = {
     # heat P13 (#1048 step 4): `heat` dials `memory` (`AdjustHeat`, the
     # enumeration verb) and its `-db` (the lease), both with `heat-client-tls`.
     "heat": ("MEMORY", "HEAT_DB"),
+    # queue P7 (#1543 step 1): `queue` dials `queue-db` with `queue-client-tls`;
+    # `write` dials `queue` with `write-client-tls`.
+    "queue": ("QUEUE_DB",),
+    "write": ("QUEUE",),
 }
 # THE ONE CALLER THAT IS A JOB, NOT A DEPLOYMENT (plans/the-d35-seeder.md stage
 # 7). The seeder dials `project` once per Argo sync and presents
@@ -559,6 +576,8 @@ HOP_CA_SECRET = {
     "AGENT_PROMPT_DB": "agent-prompt-db-tls",
     "BLOCK_DB": "block-db-tls",
     "HEAT_DB": "heat-db-tls",
+    "QUEUE": "queue-tls",
+    "QUEUE_DB": "queue-db-tls",
     "NATS": "nats-tls",
     "VALKEY": "valkey-tls",
 }
@@ -997,7 +1016,8 @@ INGRESS_PEERS = {
     # `memory` joins tag's callers (`ResolveTags`). heat P13 (#1048 step 4,
     # #1173 item 2): `memory` also admits `heat` (`AdjustHeat`, the enumeration
     # verb; memory's code admits `heat-caller` to those two verbs alone).
-    "memory-ingress": (50052, {"gateway", "heat"}),
+    # queue P7 (#1543 step 1): `write` joins (ApplyQueuedWrite, QU7).
+    "memory-ingress": (50052, {"gateway", "heat", "write"}),
     "memory-db-ingress": (50051, {"memory"}),
     # audit P7: nothing calls `audit` over gRPC yet; it admits the gateway, its one
     # future caller. `audit-db` admits its twin alone (ADR-0938).
@@ -1015,6 +1035,12 @@ INGRESS_PEERS = {
     # `clients`). `heat-db` admits its twin alone (ADR-0938).
     "heat-ingress": (50052, set()),
     "heat-db-ingress": (50051, {"heat"}),
+    # queue P7 (#1543 step 1): `queue-db` admits its twin alone (ADR-0938);
+    # `queue` admits `write`, `memory` and the gateway (QU8); `write` admits the
+    # gateway, its one future caller.
+    "queue-db-ingress": (50051, {"queue"}),
+    "queue-ingress": (50052, {"gateway", "memory", "write"}),
+    "write-ingress": (50052, {"gateway"}),
 }
 
 
