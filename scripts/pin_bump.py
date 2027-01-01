@@ -1887,6 +1887,40 @@ def locked_crates(source: dict[str, str]) -> set[tuple[str, str, str]] | None:
 SHARED_CRATE_GIT = "https://github.com/yadgarhq/"
 
 
+# yaadgaar 1141: the `[workspace]` keys that redirect no crate when every path they name stays inside the
+# repository. `dependencies` is not here: `[workspace.dependencies]` feeds `workspace = true` specs in member
+# manifests E3 does not read, so any entry stays a reason (fail-closed, ADR-1898). Any other key is a reason.
+WORKSPACE_INERT_KEYS = frozenset({"members", "default-members", "exclude", "resolver", "package", "lints", "metadata"})
+WORKSPACE_PATH_KEYS = ("members", "default-members", "exclude")
+# A member path: `.` or plain relative segments. No `..`, no absolute path, no backslash, no glob.
+WORKSPACE_MEMBER = re.compile(r"\.|[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
+
+
+def workspace_problems(workspace: object) -> list[str]:
+    """Why a root `[workspace]` table could redirect a shared crate; empty for none or an in-repository workspace.
+
+    A workspace redirects a crate only through an override table or a member outside the repository (yaadgaar 1141).
+    """
+    if workspace is None:
+        return []
+    if not isinstance(workspace, dict):
+        return ["[workspace] is not a table"]
+    problems = [f"key {key!r} is not admitted" for key in sorted(workspace.keys() - WORKSPACE_INERT_KEYS)]
+    for key in WORKSPACE_PATH_KEYS:
+        if key not in workspace:
+            continue
+        paths = workspace[key]
+        if not isinstance(paths, list):
+            problems.append(f"{key} is not a list")
+            continue
+        problems += [
+            f"{key} entry {path!r} is not a plain path inside the repository"
+            for path in paths
+            if not isinstance(path, str) or not WORKSPACE_MEMBER.fullmatch(path)
+        ]
+    return problems
+
+
 def crate_findings(module: str, old_source: dict, new_source: dict) -> list[tuple[str | None, str, bool]]:
     """`(crate or None, line, is_move)` for every shared-crate pin that moved, cannot be pinned, or is overridden.
 
@@ -1916,9 +1950,11 @@ def crate_findings(module: str, old_source: dict, new_source: dict) -> list[tupl
         ):
             findings.append((name, f"{module}: shared crate {name} has no immutable git tag or rev pin ({spec})", False))
     manifest = manifest_of(new_source) or {}
-    for table in ("patch", "replace", "workspace"):
+    for table in ("patch", "replace"):
         if manifest.get(table):
             findings.append((None, f"{module}: Cargo.toml carries [{table}], which can redirect a shared crate", False))
+    for problem in workspace_problems(manifest.get("workspace")):
+        findings.append((None, f"{module}: Cargo.toml carries [workspace], which can redirect a shared crate ({problem})", False))
     for kind in ("lib", "bin", "example"):
         targets = manifest.get(kind) or []
         for target in targets if isinstance(targets, list) else [targets]:
