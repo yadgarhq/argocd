@@ -956,6 +956,8 @@ def extension_append_admitted(old: dict, new: dict, path: str) -> bool:
     pin_bump = _load("pin_bump")
     if path != pin_bump.EXTENSIONS_PATH or not (pin_bump.is_cnpg_database(old) and pin_bump.is_cnpg_database(new)):
         return False
+    if any(pin_bump.dotted_alias(document, ["spec", "extensions"]) for document in (old, new)):
+        return False  # a literal `spec.extensions` key dot-joins to the same path (review of argocd#423)
     return pin_bump.extension_append_problem(pin_bump.at_or_none(old, path), pin_bump.at_or_none(new, path))[1] is None
 
 

@@ -533,7 +533,7 @@ def extension_append_problem(old, new) -> tuple[list[str], str | None]:
         if "version" in entry and (not isinstance(entry["version"], str) or not entry["version"]):
             return [], f"spec.extensions entry {entry!r}: version must be a non-empty string"
         name = entry.get("name")
-        if name not in EXTENSION_ALLOWLIST:
+        if not isinstance(name, str) or name not in EXTENSION_ALLOWLIST:
             return [], f"spec.extensions entry {entry!r}: {name!r} is not on the extension allowlist ({', '.join(sorted(EXTENSION_ALLOWLIST))})"
         if name in names:
             return [], f"spec.extensions entry {name} given twice"
@@ -556,7 +556,7 @@ def database_extension_problems(key: str, old: dict, new: dict, base: dict, head
     if problem:
         return [f"{key}: field {EXTENSIONS_PATH} changed; {problem}"], None
     reasons = []
-    labels = (new.get("metadata") or {}).get("labels") or {}
+    labels = at_or_none(new, "metadata.labels") or {}
     module = labels.get(MODULE_LABEL) if isinstance(labels, dict) else None
     needed = (needs or {}).get(module, set()) if isinstance(module, str) else set()
     if missing := [name for name in appended if name not in needed]:
@@ -564,9 +564,8 @@ def database_extension_problems(key: str, old: dict, new: dict, base: dict, head
             f"{key}: field {EXTENSIONS_PATH} appends {', '.join(missing)}, which no migration E4 admits in this pin for "
             f"module {module or '<no ' + MODULE_LABEL + ' label>'} needs"
         )
-    cluster = ((new.get("spec") or {}).get("cluster") or {}).get("name")
-    old_cluster = ((old.get("spec") or {}).get("cluster") or {}).get("name")
-    namespace = (new.get("metadata") or {}).get("namespace", "")
+    cluster, old_cluster = at_or_none(new, "spec.cluster.name"), at_or_none(old, "spec.cluster.name")
+    namespace = at_or_none(new, "metadata.namespace") or ""
     cluster_key = f"{CNPG_GROUP}/Cluster/{namespace}/{cluster}"
     if not isinstance(cluster, str) or cluster != old_cluster or cluster_key not in base or cluster_key not in head:
         reasons.append(f"{key}: field {EXTENSIONS_PATH} appends an entry, but its Cluster {cluster_key} is not rendered at both pins")
@@ -575,6 +574,16 @@ def database_extension_problems(key: str, old: dict, new: dict, base: dict, head
             f"{key}: field {EXTENSIONS_PATH} appends an entry while its Cluster {cluster_key} changes; an image that can be "
             "primary during the rollout could create the extension at another version (ADR-1824)"
         )
+    else:
+        # Review of argocd#423: an empty imageName falls back to the operator's default image, and an image catalog
+        # can move with the platform, so only a named image makes the unchanged Cluster one image.
+        spec = at_or_none(head[cluster_key], "spec")
+        image = spec.get("imageName") if isinstance(spec, dict) else None
+        if not isinstance(image, str) or not image or "imageCatalogRef" in spec:
+            reasons.append(
+                f"{key}: field {EXTENSIONS_PATH} appends an entry, but its Cluster {cluster_key} names no image by a non-empty "
+                "imageName (an operator default or an image catalog can move; ADR-1824)"
+            )
     if reasons:
         return reasons, None
     return [], f"{key}: spec.extensions appends {', '.join(appended)}, needed by {module} migration(s) E4 admits in this pin"

@@ -2387,3 +2387,47 @@ def test_the_body_lists_an_admitted_extension_as_information() -> None:
     body = pb.pr_body({**evidence(), "extensions": [line]})
     verification = body.split("## Verification\n", 1)[1].split("\n## ", 1)[0]
     assert line in verification
+
+
+@pytest.mark.parametrize(
+    "cluster_spec",
+    [{"imageName": ""}, {"instances": 1}, {"imageName": CNPG_IMAGE, "imageCatalogRef": {"name": "c", "major": 17}}, {"imageName": 17}],
+    ids=["image-empty", "image-absent", "image-catalog", "image-not-a-string"],
+)
+def test_an_append_whose_cluster_image_is_not_pinned_by_name_is_needs_human(cluster_spec: dict) -> None:
+    """Review of argocd#423: an empty imageName falls back to the operator's default image, and a catalog can move
+    with the platform, so a byte-identical Cluster no longer proves one image (ADR-1824 rule 1)."""
+    cluster = {**cnpg_cluster(), "spec": cluster_spec}
+    verdict = classify_needs(
+        database_renders([TEXTSEARCH], [TEXTSEARCH, VECTOR], old_cluster=copy.deepcopy(cluster), new_cluster=copy.deepcopy(cluster)), MEMORY_NEEDS
+    )
+    assert not verdict.accept
+    assert any(DATABASE_KEY in r and "imageName" in r for r in verdict.reasons), verdict.reasons
+
+
+@pytest.mark.parametrize(
+    ("change", "old", "new"),
+    [
+        (None, [TEXTSEARCH], [TEXTSEARCH, {"name": ["vector"], "ensure": "present"}]),
+        (None, [TEXTSEARCH], [TEXTSEARCH, {"name": None, "ensure": "present"}]),
+        ("cluster-string", [TEXTSEARCH], [TEXTSEARCH, VECTOR]),
+        ("labels-list", [TEXTSEARCH], [TEXTSEARCH, VECTOR]),
+        ("metadata-list", [TEXTSEARCH], [TEXTSEARCH, VECTOR]),
+    ],
+    ids=["name-a-list", "name-null", "cluster-string", "labels-list", "metadata-list"],
+)
+def test_a_malformed_database_is_a_reason_not_a_traceback(change, old, new) -> None:
+    """Review of argocd#423: every malformed shape is a NEEDS-HUMAN reason, never a TypeError or AttributeError."""
+    renders = database_renders(old, new)
+    for base, head in renders.values():
+        for side in (base, head):
+            if change == "cluster-string":
+                side[-1]["spec"]["cluster"] = "memory-db-pg"
+            elif change == "labels-list":
+                side[-1]["metadata"]["labels"] = ["memory-db"]
+    if change == "metadata-list":
+        for base, head in renders.values():
+            head[-1]["metadata"] = {"name": "memory-db-pg-memory", "labels": ["memory-db"]}
+    verdict = classify_needs(renders, MEMORY_NEEDS)
+    assert not verdict.accept
+    assert any(DATABASE_KEY in r for r in verdict.reasons), verdict.reasons

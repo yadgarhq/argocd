@@ -1856,3 +1856,48 @@ def test_the_head_diff_admits_an_appended_entry_against_live() -> None:
 )
 def test_the_head_diff_refuses_an_extensions_change_outside_the_rule(live: list, head: list, path: str) -> None:
     assert not pin_dryrun.head_diff_admitted(cnpg_database(live), cnpg_database(head), path)
+
+
+def rendered_database(extensions: list) -> dict:
+    """As the memory-db chart renders it: no namespace (Argo CD places it in `yadgar`)."""
+    document = cnpg_database(extensions)
+    del document["metadata"]["namespace"]
+    return document
+
+
+def live_with_database(extensions: list) -> dict:
+    live = live_objects()
+    document = cnpg_database(extensions)
+    document["metadata"]["annotations"] = {pin_dryrun.TRACKING_ID: "yadgar:postgresql.cnpg.io/Database:yadgar/memory-db-pg-memory"}
+    document["status"] = {"applied": True}
+    live["databases.postgresql.cnpg.io -n yadgar"] = {"apiVersion": "v1", "kind": "List", "items": [document]}
+    return live
+
+
+@pytest.mark.parametrize(
+    ("head_extensions", "green"),
+    [([TEXTSEARCH, VECTOR], True), ([TEXTSEARCH, {"name": "pg_trgm", "ensure": "present"}], False), ([], False)],
+    ids=["vector-appended", "unlisted-appended", "emptied"],
+)
+def test_the_dry_run_judges_a_database_extension_append_in_both_diffs(repo: Path, head_extensions: list, green: bool) -> None:
+    """Review of argocd#423: step 7 and step 8 wired end to end, live = base, the head appends."""
+    base = [*base_documents(), rendered_database([TEXTSEARCH])]
+    head = [*head_documents(), rendered_database(head_extensions)]
+    sha = pin_branch(repo, table_docs=head)
+    result = run(repo, sha, kubectl=Kubectl(live_with_database([TEXTSEARCH])), render=Render({PIN: base, TARGET: head}))
+    database = "postgresql.cnpg.io/Database//memory-db-pg-memory"
+    if green:
+        assert result["result"] == "green", result["problems"]
+        assert {"key": database, "paths": ["spec.extensions"]} in result["objects"], result["objects"]
+    else:
+        assert result["result"] == "red"
+        assert any(f"render diff outside the image rule: {database}" in p for p in result["problems"]), result["problems"]
+        assert any(f"head diff outside the image rule: {database}" in p for p in result["problems"]), result["problems"]
+
+
+def test_a_dotted_key_beside_the_extensions_append_fails_the_render_diff() -> None:
+    """Review of argocd#423: a literal `spec.extensions` key must not ride beside a real append."""
+    base, head = cnpg_database([TEXTSEARCH]), cnpg_database([TEXTSEARCH, VECTOR])
+    base["spec.extensions"], head["spec.extensions"] = [], [{"anything": 1}]
+    problems = pin_dryrun.render_problems({DATABASE: base}, {DATABASE: head})
+    assert any(DATABASE in p and "spec.extensions" in p for p in problems), problems
