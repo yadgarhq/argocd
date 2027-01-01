@@ -220,6 +220,19 @@ spec:
           # audit co-deploy pin, ADR-1861); the gateway presents `gateway-client-tls`
           # on this dial too.
           block: { host: block, tls: { enabled: true, caSecret: block-tls } }
+          # DIAL to audit (audit AU10, ADR-1851 step 2; yaadgaar 1306, ADR-1918).
+          # Every gateway chart `audit.*` key is optional and `host`/`port` have no
+          # default; with both unset `POST /admin/auth-events` answers 503. `audit`
+          # below serves TLS on `audit-tls` with `clientAuth: "required"`, admits
+          # `gateway` in its NetworkPolicy, and its code admits the CN
+          # `gateway-caller` alone: the CN of `gateway-client-tls`, the leaf the
+          # gateway presents on this dial. The same block as chart#194's fixtures.
+          audit:
+            {
+              host: audit,
+              port: 50052,
+              tls: { enabled: true, caSecret: audit-tls },
+            }
           # DIAL to agent-prompt (agent-prompt AP6, ADR-1851 step 1; yaadgaar #822
           # step 3 (ii)). The hop is required in the pinned gateway chart: the chart
           # fails to render without `host`, `port` (no default) and `tls.enabled`,
@@ -744,10 +757,11 @@ spec:
         # #1173 item 2), `heat`: memory's code admits the `heat-caller` leaf to
         # `AdjustHeat` and the enumeration verb and to nothing else (ADR-1834,
         # memory M15). `memory-db` admits `memory` alone (ADR-0936,
-        # ADR-0938). `projectValidation`: `mode` is `enforcing` (the gateway always
-        # enforces name resolution since 0.17.0) and `orgGrants` matches the
-        # gateway's `enforcing` above, so the PROJECT read arm is on (ADR-1672,
-        # yaadgaar #1145). Move it with the gateway's.
+        # ADR-0938). `projectValidation`: `orgGrants` matches the gateway's
+        # `enforcing` above, so the PROJECT read arm is on (ADR-1672, yaadgaar
+        # #1145). Move it with the gateway's. `mode` IS GONE (yaadgaar 1170 option
+        # (a), ADR-1918): memory-db 0.6.4+ declares it optional and ignores it,
+        # and renders no PROJECT_VALIDATION_MODE.
         #
         # NO `className` on `memory-db`'s Cluster: it was created by parent 0.58.0
         # with the chart's empty class, so the cluster default (`standard`) bound.
@@ -781,7 +795,13 @@ spec:
               clients: [memory],
               scrapeFrom: { namespace: observability },
             }
-          projectValidation: { mode: "enforcing", orgGrants: "enforcing" }
+          projectValidation: { orgGrants: "enforcing" }
+          # Days memory-db keeps each AdjustHeat idempotency claim and each
+          # tombstone before its sweeps delete them (memory M21, ADR-1841; yaadgaar
+          # 1432, ADR-1918). memory-db 0.6.x declares both optional (ADR-1851 step
+          # 1) with no chart default (R-b, ADR-0705); unset, neither sweep starts.
+          # Same values as task-db and block-db.
+          retention: { claimDays: 30, tombstoneDays: 30 }
           database:
             create: true
 

@@ -489,7 +489,8 @@ def test_every_server_states_its_client_auth_and_stages_its_own_ca() -> None:
 CLIENT_HOPS = {
     # agent-prompt P7 (#822 step 3 (ii)): the gateway's seventh gRPC hop,
     # AGENT_PROMPT, once `gateway.agentPrompt` is stated (gateway AP6).
-    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "MEMORY", "BLOCK", "AGENT_PROMPT", "NATS", "VALKEY"),
+    # audit AU10 (yaadgaar 1306): AUDIT, once `gateway.audit` is stated.
+    "gateway": ("TASK", "IAM", "PROJECT", "TAG", "MEMORY", "BLOCK", "AGENT_PROMPT", "AUDIT", "NATS", "VALKEY"),
     "iam": ("IAM_DB", "NATS"),
     "task": ("TASK_DB",),
     "project": ("PROJECT_DB",),
@@ -548,6 +549,7 @@ HOP_CA_SECRET = {
     "MEMORY": "memory-tls",
     "BLOCK": "block-tls",
     "AGENT_PROMPT": "agent-prompt-tls",
+    "AUDIT": "audit-tls",
     "IAM_DB": "iam-db-tls",
     "TASK_DB": "task-db-tls",
     "PROJECT_DB": "project-db-tls",
