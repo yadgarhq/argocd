@@ -52,14 +52,16 @@ class, an operator class on another method and any other WITH key are red.
 MARIADB-ONLY SHAPES ARE RED ON A POSTGRESQL MODULE (yaadgaar 1527; `POSTGRES_MODULES`; narrowing only,
 ADR-1898). Each passes on MariaDB and is a syntax error at PostgreSQL's apply: a backtick-quoted identifier in
 any class; any class A table option (ENGINE, CHARSET, COLLATE, COMMENT) and, in the column list, a
-`MARIADB_ONLY_WORDS` word (AUTO_INCREMENT, UNSIGNED, ZEROFILL, TINYINT, MEDIUMTEXT, DATETIME, …), a column type
+`MARIADB_ONLY_WORDS` word (AUTO_INCREMENT, UNSIGNED, SIGNED, ZEROFILL, TINYINT, MEDIUMTEXT, DATETIME, …), a column type
 off `POSTGRES_COLUMN_TYPES` (DOUBLE only with PRECISION), an inline KEY, INDEX, FULLTEXT, SPATIAL, UNIQUE KEY or
 UNIQUE INDEX, CHARACTER SET, CHARSET, COLLATE, COMMENT '…' and ON UPDATE other than a referential action; in the class B
 MariaDB form a column prefix, any option after the key parts (USING BTREE or HASH, COMMENT) and a PostgreSQL
 reserved word as the index, table or column name; in class C a type off `POSTGRES_COLUMN_TYPES`, a type
 argument that is not a number, and COMMENT, AFTER, FIRST, UNSIGNED, SIGNED, ZEROFILL, CHARACTER SET and COLLATE; in
 class D INSERT IGNORE. On every module, bm25's text_config must name one of PostgreSQL 17's built-in
-configurations (`TEXT_CONFIGS`), lowercase.
+configurations (`TEXT_CONFIGS`), lowercase. Review of argocd#425: on a PostgreSQL module a type argument off
+`POSTGRES_TYPE_ARGUMENTS` (INT(11), TEXT(100), VARCHAR(0)) is red in classes A and C, and an unquoted PostgreSQL
+reserved word (`PG_RESERVED`) is red as a table or column name in classes A, C and D.
 
 TEXT POSTGRESQL SPLITS OTHERWISE is red in every class, for every module
 (`LEXER_SPLITS`, reviews of argocd#318). Six split points are refused: a NUL byte anywhere (a comment or a string included), a `#`
@@ -448,6 +450,8 @@ def _literal(cursor: Cursor) -> bool:
 
 def _create_table(cursor: Cursor, module: str) -> str:
     cursor.accept("IF", "NOT", "EXISTS")
+    if module in POSTGRES_MODULES:
+        _not_reserved(cursor.peek(), "table", form="module")
     cursor.name("table")
     if cursor.peek() is None or cursor.peek() != Token("punct", "("):
         raise Red("CREATE TABLE without a column list (LIKE, AS SELECT) is not admitted")
@@ -474,11 +478,12 @@ def _postgres_table_body(body: list[Token]) -> None:
     blocklist, because class A does not parse its column list: a `MARIADB_ONLY_WORDS` word anywhere; per element, an
     inline KEY / INDEX / FULLTEXT / SPATIAL or UNIQUE KEY / INDEX, a column type off `POSTGRES_COLUMN_TYPES` among
     `COLUMN_TYPES` (DOUBLE only with PRECISION); anywhere, CHARACTER SET, CHARSET, COLLATE (unquoted it folds to
-    lowercase and names no built-in collation; double-quoted it is red above), COMMENT '…' and ON UPDATE other than
-    a referential action."""
+    reads no collation name against the server; double-quoted it is red above), COMMENT '…' and ON UPDATE other
+    than a referential action. Per column element too (review of argocd#425): a PostgreSQL reserved word as the
+    column name and a type argument `POSTGRES_TYPE_ARGUMENTS` does not admit."""
 
-    def refuse(what: str) -> None:
-        raise Red(f"CREATE TABLE with {what} is not admitted on a PostgreSQL module (MariaDB only; PostgreSQL refuses it)")
+    def refuse(what: str, why: str = "MariaDB only; PostgreSQL refuses it") -> None:
+        raise Red(f"CREATE TABLE with {what} is not admitted on a PostgreSQL module ({why})")
 
     if word := next((t.value for t in body if t.kind == "word" and t.value in MARIADB_ONLY_WORDS), None):
         refuse(word)
@@ -487,18 +492,21 @@ def _postgres_table_body(body: list[Token]) -> None:
         if head is not None and head.is_word("KEY", "INDEX", "FULLTEXT", "SPATIAL"):
             refuse(f"an inline {head.value}")
         if head is not None and head.kind in ("word", "ident") and not head.is_word("CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "EXCLUDE"):
+            _not_reserved(head, "column", form="module")
             kind = element[1] if len(element) > 1 else None
             after = element[2] if len(element) > 2 else None
             if kind is not None and kind.kind == "word" and kind.value in COLUMN_TYPES - POSTGRES_COLUMN_TYPES:
                 if not (kind.is_word("DOUBLE") and after is not None and after.is_word("PRECISION")):
                     refuse(f"type {kind.value}")
+            if kind is not None and kind.kind == "word" and kind.value in COLUMN_TYPES and after == Token("punct", "("):
+                _postgres_type_arguments(kind.value, _split_commas(Cursor(element[2:]).group()), f"column {head.value}")
     for token, nxt in zip(body, body[1:] + [Token("punct", "")]):
         if token.is_word("UNIQUE") and nxt.is_word("KEY", "INDEX"):
             refuse(f"UNIQUE {nxt.value}")
         if (token.is_word("CHARACTER") and nxt.is_word("SET")) or token.is_word("CHARSET"):
             refuse("CHARACTER SET")
         if token.is_word("COLLATE"):
-            refuse("COLLATE")
+            refuse("COLLATE", COLLATE_WHY)
         if token.is_word("COMMENT") and nxt.kind == "string":
             refuse("COMMENT")
     for index, token in enumerate(body[:-2]):
@@ -562,6 +570,13 @@ PG_RESERVED = frozenset(
     "WHERE WINDOW WITH "
     "AUTHORIZATION BINARY COLLATION CONCURRENTLY CROSS CURRENT_SCHEMA FREEZE FULL ILIKE INNER IS ISNULL JOIN LEFT "
     "LIKE NATURAL NOTNULL OUTER OVERLAPS RIGHT SIMILAR TABLESAMPLE VERBOSE".split()
+)
+
+
+# yaadgaar 1527 (review of argocd#425): why COLLATE is red on a PostgreSQL module, in classes A and C.
+COLLATE_WHY = (
+    "E4 does not read a collation name against the server's catalog: a MariaDB name such as utf8mb4_bin fails at "
+    "apply, and C folds to c unquoted"
 )
 
 
@@ -785,8 +800,29 @@ POSTGRES_COLUMN_TYPES = frozenset(
 # Unquoted anywhere in the list on a POSTGRES_MODULES module, each is red (a column so named is red too: fail closed).
 MARIADB_ONLY_WORDS = frozenset(
     "AUTO_INCREMENT UNSIGNED ZEROFILL TINYINT MEDIUMINT TINYTEXT MEDIUMTEXT LONGTEXT TINYBLOB MEDIUMBLOB LONGBLOB "
-    "DATETIME".split()
+    "DATETIME SIGNED".split()
 )
+# Review of argocd#425: the type arguments PostgreSQL 17 takes, per type, as (low, high) per argument; a type not
+# listed takes none (MariaDB's display width INT(11), TEXT(100), BOOLEAN(1) are syntax errors there).
+POSTGRES_TYPE_ARGUMENTS: dict[str, tuple[tuple[int, int], ...]] = {
+    "CHAR": ((1, 10485760),),
+    "VARCHAR": ((1, 10485760),),
+    "BIT": ((1, 83886080),),
+    "FLOAT": ((1, 53),),
+    "DECIMAL": ((1, 1000), (0, 1000)),
+    "DEC": ((1, 1000), (0, 1000)),
+    "NUMERIC": ((1, 1000), (0, 1000)),
+    "TIME": ((0, 6),),
+    "TIMESTAMP": ((0, 6),),
+}
+
+
+def _postgres_type_arguments(kind: str, arguments: list[list[Token]], label: str) -> None:
+    """Red unless each of `kind`'s type arguments is one unsigned integer inside `POSTGRES_TYPE_ARGUMENTS[kind]`."""
+    bounds = POSTGRES_TYPE_ARGUMENTS.get(kind, ())
+    values = [_unsigned_integer(argument[0]) if len(argument) == 1 else None for argument in arguments]
+    if not 1 <= len(values) <= len(bounds) or any(v is None or not lo <= v <= hi for v, (lo, hi) in zip(values, bounds)):
+        raise Red(f"{label}: a type argument PostgreSQL refuses for {kind} is not admitted on a PostgreSQL module")
 # A positive list: an alias such as SERIAL (BIGINT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE) is not a plain type.
 COLUMN_TYPES = frozenset(
     "TINYINT SMALLINT MEDIUMINT INT INTEGER BIGINT DECIMAL DEC NUMERIC FLOAT DOUBLE REAL BIT BOOL BOOLEAN "
@@ -819,9 +855,11 @@ def _add_column(spec: list[Token], extensions: set[str], module: str) -> None:
     cursor.accept("IF", "NOT", "EXISTS")
     if cursor.peek() == Token("punct", "("):
         raise Red("ADD COLUMN (…) is not admitted; one column per ADD COLUMN")
+    postgres = module in POSTGRES_MODULES
+    if postgres:
+        _not_reserved(cursor.peek(), "column", form="module")
     column = cursor.name("column")
     kind = cursor.take()
-    postgres = module in POSTGRES_MODULES
     if postgres and kind.kind == "word" and kind.value in COLUMN_TYPES - POSTGRES_COLUMN_TYPES:
         raise Red(f"column {column}: type {kind.value} is not admitted on a PostgreSQL module (MariaDB only; PostgreSQL refuses it)")
     if kind.is_word("VECTOR"):
@@ -830,11 +868,12 @@ def _add_column(spec: list[Token], extensions: set[str], module: str) -> None:
     elif kind.kind != "word" or kind.value not in COLUMN_TYPES:
         raise Red(f"column {column}: type {kind.value} is not an admitted column type")
     elif cursor.peek() == Token("punct", "("):
-        for argument in _split_commas(cursor.group()):
+        arguments = _split_commas(cursor.group())
+        for argument in arguments:
             if len(argument) != 1 or argument[0].kind not in ("number", "string"):
                 raise Red(f"column {column}: a type argument that is not a literal is not admitted")
-            if postgres and argument[0].kind != "number":
-                raise Red(f"column {column}: a type argument that is not an unsigned number is not admitted on a PostgreSQL module")
+        if postgres:
+            _postgres_type_arguments(kind.value, arguments, f"column {column}")
     not_null = explicit_null = has_default = False
     seen: set[str] = set()
 
@@ -847,7 +886,8 @@ def _add_column(spec: list[Token], extensions: set[str], module: str) -> None:
         mariadb_only = _mariadb_only_attribute(cursor) if postgres else None
         # A VECTOR column's CHARACTER SET and COLLATE keep their own reasons below (yaadgaar 1356); red either way.
         if mariadb_only and not (mariadb_only in ("CHARACTER SET", "COLLATE") and kind.is_word("VECTOR")):
-            raise Red(f"column {column}: {mariadb_only} is not admitted on a PostgreSQL module (MariaDB only; PostgreSQL refuses it)")
+            why = COLLATE_WHY if mariadb_only == "COLLATE" else "MariaDB only; PostgreSQL refuses it"
+            raise Red(f"column {column}: {mariadb_only} is not admitted on a PostgreSQL module ({why})")
         if cursor.accept("NOT", "NULL"):
             once("NULL / NOT NULL")
             not_null = True
@@ -906,13 +946,14 @@ def _mariadb_only_attribute(cursor: Cursor) -> str | None:
     if token is not None and token.is_word("COMMENT", "AFTER", "FIRST", *COLUMN_ATTRIBUTES):
         return token.value
     if token is not None and token.is_word("COLLATE"):
-        # An unquoted name folds to lowercase on PostgreSQL and names no built-in collation (`C` is `"C"`); a
-        # double-quoted one is no name here. Either way it fails at apply.
+        # COLLATE_WHY: the name is not checked against the server, and a double-quoted one is no name here.
         return "COLLATE"
     return None
 
 
 def _alter_table(cursor: Cursor, module: str) -> str:
+    if module in POSTGRES_MODULES:
+        _not_reserved(cursor.peek(), "table", form="module")
     cursor.name("table")
     for spec in _split_commas(cursor.items[cursor.at :]):
         _add_column(spec, cursor.extensions, module)
@@ -938,12 +979,16 @@ def _insert(cursor: Cursor, module: str, allowlist: Sequence[SeedEntry], allowli
         raise Red("INSERT IGNORE is not admitted on a PostgreSQL module (MariaDB only; PostgreSQL refuses it)")
     cursor.expect("INTO", why="unparseable: INSERT without INTO")
     token = cursor.peek()
+    if module in POSTGRES_MODULES:
+        _not_reserved(token, "table", form="module")
     cursor.name("table")
     table = token.raw if token.kind == "word" else token.value
     columns: list[str] = []
     for part in _split_commas(cursor.group()):
         if len(part) != 1 or part[0].kind not in ("word", "ident"):
             raise Red("an INSERT column list that is not plain column names is not admitted")
+        if module in POSTGRES_MODULES:
+            _not_reserved(part[0], "column", form="module")
         # BEFORE any case fold: Python lowercases U+212A KELVIN SIGN to ASCII `k` (argocd#216 security review).
         if not part[0].value.isascii():
             raise Red(f"INSERT column {part[0].value} is not an ASCII name")

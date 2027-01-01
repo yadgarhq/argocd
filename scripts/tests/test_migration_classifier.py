@@ -1293,3 +1293,72 @@ def test_wiki_db_migration_4s_double_quoted_collation_stays_red() -> None:
     """yaadgaar 1528: E4 is not widened for `COLLATE "C"`; the verdict and its reason are unchanged."""
     reason = red('CREATE TABLE wiki_page_chunk (search_text TEXT COLLATE "C" NOT NULL)', module="wiki-db")
     assert "double-quoted" in reason, reason
+
+
+# Review of argocd#425 (yaadgaar 1527): SIGNED in class A, type arguments PostgreSQL refuses, and PostgreSQL reserved
+# words as names in classes A, C and D, on a PostgreSQL module.
+REVIEW_425_SHAPES = [
+    pytest.param("CREATE TABLE t (a INT SIGNED NULL)", "SIGNED", id="a-signed"),
+    pytest.param("ALTER TABLE t ADD COLUMN a INT(11) NULL", "type argument", id="c-int-display-width"),
+    pytest.param("ALTER TABLE t ADD COLUMN a BIGINT(20) NOT NULL DEFAULT 0", "type argument", id="c-bigint-display-width"),
+    pytest.param("CREATE TABLE t (a INT(11) NOT NULL)", "type argument", id="a-int-display-width"),
+    pytest.param("ALTER TABLE t ADD COLUMN a BOOLEAN(1) NULL", "type argument", id="c-boolean-argument"),
+    pytest.param("ALTER TABLE t ADD COLUMN a FLOAT(7, 2) NULL", "type argument", id="c-float-two-arguments"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TEXT(100) NULL", "type argument", id="c-text-argument"),
+    pytest.param("ALTER TABLE t ADD COLUMN a VARCHAR(0) NULL", "type argument", id="c-varchar-zero"),
+    pytest.param("CREATE TABLE t (a VARCHAR(0) NULL)", "type argument", id="a-varchar-zero"),
+    pytest.param("ALTER TABLE t ADD COLUMN a TIMESTAMP(7) NULL", "type argument", id="c-timestamp-seven"),
+    pytest.param("CREATE TABLE user (id BIGINT NOT NULL)", "reserved word", id="a-reserved-table"),
+    pytest.param("CREATE TABLE IF NOT EXISTS offset (id BIGINT NOT NULL)", "reserved word", id="a-reserved-table-if-not-exists"),
+    pytest.param("CREATE TABLE t (id BIGINT NOT NULL, offset INT NULL)", "reserved word", id="a-reserved-column"),
+    pytest.param("ALTER TABLE t ADD COLUMN user TEXT NULL", "reserved word", id="c-reserved-column"),
+    pytest.param("ALTER TABLE user ADD COLUMN a TEXT NULL", "reserved word", id="c-reserved-table"),
+    pytest.param("ALTER TABLE t ADD COLUMN IF NOT EXISTS end TEXT NULL", "reserved word", id="c-reserved-column-if-not-exists"),
+]
+
+
+@pytest.mark.parametrize(("sql", "construct"), REVIEW_425_SHAPES)
+def test_a_review_425_shape_is_red_on_a_postgresql_module(sql: str, construct: str) -> None:
+    reason = pg_red(sql)
+    assert construct in reason and "PostgreSQL" in reason, reason
+    assert construct in red(sql, module="wiki-db")
+
+
+@pytest.mark.parametrize(("sql", "construct"), [p for p in REVIEW_425_SHAPES if "zero" not in p.id and "seven" not in p.id])
+def test_a_review_425_shape_stays_green_on_a_mariadb_module(sql: str, construct: str) -> None:
+    assert green(sql, module="iam-db") in ("A", "C")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("INSERT INTO user (a) VALUES (1)", id="table"),
+        pytest.param("INSERT INTO t (offset) VALUES (1)", id="column"),
+    ],
+)
+def test_a_reserved_word_in_a_seed_insert_is_red_on_a_postgresql_module(sql: str) -> None:
+    entries = tuple(mc.SeedEntry(module="memory-db", table=t, columns=(c,), reason="r", adr="ADR-1099") for t, c in (("user", "a"), ("t", "offset")))
+    reason = red(sql, allowlist=entries, module="memory-db")
+    assert "reserved word" in reason, reason
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("ALTER TABLE t ADD COLUMN a VARCHAR(1) NULL, ADD COLUMN b CHAR(10485760) NULL", id="c-char-bounds"),
+        pytest.param("ALTER TABLE t ADD COLUMN a NUMERIC(10, 2) NULL, ADD COLUMN b DECIMAL(1000) NULL", id="c-numeric"),
+        pytest.param("ALTER TABLE t ADD COLUMN a FLOAT(53) NULL, ADD COLUMN b BIT(8) NULL", id="c-float-bit"),
+        pytest.param("ALTER TABLE t ADD COLUMN a TIMESTAMP(0) NULL, ADD COLUMN b TIME(6) NULL", id="c-precision"),
+        pytest.param("CREATE TABLE t (a VARCHAR(96) NOT NULL, b NUMERIC(12, 4) NULL, c TIMESTAMPTZ NOT NULL, d BYTEA NULL)", id="a-arguments"),
+        pytest.param("CREATE TABLE t (id BIGINT NOT NULL, name TEXT NULL, version BIGINT NULL, CONSTRAINT pk PRIMARY KEY (id))", id="a-names"),
+    ],
+)
+def test_a_postgresql_type_argument_and_name_stay_green(sql: str) -> None:
+    assert pg_green(sql) in ("A", "C")
+
+
+def test_a_collate_reason_does_not_claim_no_built_in_collation() -> None:
+    reason = pg_red("ALTER TABLE t ADD COLUMN a TEXT COLLATE pg_c_utf8 NULL")
+    assert "COLLATE" in reason and "no built-in" not in reason, reason
+    reason = pg_red("CREATE TABLE t (a TEXT COLLATE ucs_basic NULL)")
+    assert "COLLATE" in reason and "MariaDB only" not in reason, reason
