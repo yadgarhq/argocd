@@ -2281,7 +2281,10 @@ B9_HOOK_PHASES = {
 # `platform` 0.1.21 (parent 0.3.10) added the Prometheus arm, at the address
 # every module ScaledObject here queries.
 PROBE_ENVOYPROXY = "envoy-gateway-probe"
-PREFLIGHT_PROBES = ("cert-manager", "keda", "mariadb-operator", "prometheus")
+# Parent 0.99.0 (chart#193, yaadgaar 1131) adds the CloudNativePG arm beside
+# `memory-db.database.create`: a dry-run `Cluster` that only the operator's own
+# webhook refuses. The operator runs in `cnpg-system` here (read 2027-01-01).
+PREFLIGHT_PROBES = ("cert-manager", "cloudnative-pg", "keda", "mariadb-operator", "prometheus")
 PROMETHEUS_ADDRESS = "http://prometheus-server.observability.svc.cluster.local"
 
 # NO CLUSTER-SCOPED RBAC, AND NO OPERATOR OBJECT. The probes act in `yadgar`
